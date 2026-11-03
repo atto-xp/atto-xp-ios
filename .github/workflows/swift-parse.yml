@@ -12,3 +12,8 @@ jobs:
       - uses: actions/checkout@v4
       - name: Swift syntax parsing (NOT UIKit link, guest or simulator)
         run: xcrun swiftc -parse native/AttoXPSceneGate.swift
+      - name: Type-check native UIKit gate against iOS Simulator SDK (NOT guest/link)
+        shell: bash
+        run: |
+          SDK="$(xcrun --sdk iphonesimulator --show-sdk-path)"
+          xcrun swiftc -target arm64-apple-ios17.0-simulator -sdk "$SDK" -typecheck native/AttoXPSceneGate.swift
