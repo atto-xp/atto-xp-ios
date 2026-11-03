@@ -22,13 +22,15 @@ jobs:
         shell: bash
         run: |
           SDK="$(xcrun --sdk iphonesimulator --show-sdk-path)"
-          xcrun swiftc -target arm64-apple-ios17.0-simulator -sdk "$SDK" -typecheck native/AttoXPSceneGate.swift
+          xcrun --sdk iphonesimulator swiftc -target arm64-apple-ios17.0-simulator -sdk "$SDK" -typecheck native/AttoXPSceneGate.swift
       - name: Compile and link real UIKit counter view for iOS Simulator arm64
         shell: bash
         run: |
           mkdir -p .build
           SDK="$(xcrun --sdk iphonesimulator --show-sdk-path)"
-          xcrun swiftc -target arm64-apple-ios17.0-simulator -sdk "$SDK" \
+          xcrun --sdk iphonesimulator swiftc -target arm64-apple-ios17.0-simulator -sdk "$SDK" \
             -emit-library -o .build/libAttoXPCounter.dylib \
             native/AttoXPSceneGate.swift native/AttoXPCounterViewController.swift
           test -s .build/libAttoXPCounter.dylib
+          xcrun vtool -show-build .build/libAttoXPCounter.dylib | grep -i simulator
+          xcrun lipo -info .build/libAttoXPCounter.dylib | grep arm64
