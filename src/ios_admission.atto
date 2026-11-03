@@ -1,0 +1,36 @@
+// iOS UIKit admission reference ONLY; Swift must enforce these checks on the
+// actual main thread and recheck after every async hop and permission prompt.
+define module ios_admission as
+  pub fnc may_mutate_view(bool on_main_thread, bool scene_alive,
+                          bool correct_owner, bool generation_current,
+                          bool batch_valid): bool {
+    return on_main_thread && scene_alive && correct_owner &&
+      generation_current && batch_valid;
+  }
+
+  // Permission/entitlement/actor grant must all be fresh per native call.
+  pub fnc may_use_platform_resource(bool os_permission,
+                                    bool signed_entitlement,
+                                    bool actor_capability,
+                                    bool scene_alive): bool {
+    return os_permission && signed_entitlement &&
+      actor_capability && scene_alive;
+  }
+
+  // Release-mode remote executable feature loading is never admitted.
+  pub fnc permits_executable_delivery(bool bundled_signed,
+                                      bool downloaded_feature_code): bool {
+    return bundled_signed && !downloaded_feature_code;
+  }
+
+  pub fnc self_check(): bool {
+    return may_mutate_view(true,true,true,true,true) &&
+      !may_mutate_view(false,true,true,true,true) &&
+      !may_mutate_view(true,false,true,true,true) &&
+      may_use_platform_resource(true,true,true,true) &&
+      !may_use_platform_resource(true,false,true,true) &&
+      !may_use_platform_resource(true,true,false,true) &&
+      permits_executable_delivery(true,false) &&
+      !permits_executable_delivery(true,true);
+  }
+end
