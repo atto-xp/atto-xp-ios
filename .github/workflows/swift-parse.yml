@@ -15,7 +15,7 @@ jobs:
       - name: Verify exact source head
         env:
           EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-        run: test "$(git rev-parse HEAD)" = "$EXPECTED_SHA", fixed upstream commit
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
       - name: Swift syntax parsing (NOT UIKit link, guest or simulator)
         run: xcrun swiftc -parse native/AttoXPSceneGate.swift
       - name: Type-check native UIKit gate against iOS Simulator SDK (NOT guest/link)
