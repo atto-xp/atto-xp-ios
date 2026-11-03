@@ -1,0 +1,14 @@
+name: AttoXP iOS Swift source parse only
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  swift-source-parse:
+    runs-on: macos-15
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - name: Swift syntax parsing (NOT UIKit link, guest or simulator)
+        run: xcrun swiftc -parse native/AttoXPSceneGate.swift

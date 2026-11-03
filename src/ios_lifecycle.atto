@@ -1,0 +1,24 @@
+// Reference scene lifecycle admission. UIKit must recheck under @MainActor.
+define module ios_lifecycle as
+  // 0=unmounted, 1=foreground, 2=background, 3=destroyed (terminal).
+  pub fnc may_enter_foreground(int state): bool {
+    return state == 0 || state == 2;
+  }
+  pub fnc may_submit_ui(int state, bool on_main_thread,
+                        bool matching_generation,
+                        bool capability_current): bool {
+    return state == 1 && on_main_thread &&
+      matching_generation && capability_current;
+  }
+  pub fnc may_finish_callback(int state, bool matching_generation): bool {
+    return state != 3 && matching_generation;
+  }
+  pub fnc self_check(): bool {
+    return may_enter_foreground(0) && may_enter_foreground(2) &&
+      !may_enter_foreground(3) &&
+      may_submit_ui(1,true,true,true) &&
+      !may_submit_ui(2,true,true,true) &&
+      !may_submit_ui(1,false,true,true) &&
+      !may_finish_callback(3,true);
+  }
+end
