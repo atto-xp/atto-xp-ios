@@ -25,6 +25,23 @@ public final class AttoXPCounterSession {
     public func submitDelta(_ delta: Int, expectedRevision: UInt64,
                             osPermission: Bool, entitlement: Bool,
                             actorGrant: Bool) -> AttoXPSceneDecision {
+        // Invalid scalar intent is a normal rejected operation, not evidence
+        // that UIKit partially mutated. Preflight identity before reading UI.
+        let admission = gate.preflight(app: app, scene: scene, owner: actor,
+                                      generation: generation,
+                                      expectedRevision: expectedRevision,
+                                      encodedBytes: 5, operations: 1,
+                                      osPermission: osPermission,
+                                      entitlement: entitlement,
+                                      actorGrant: actorGrant)
+        guard admission == .admissibleForNativeValidation else {
+            return admission
+        }
+        guard delta >= -1000000, delta <= 1000000,
+              controller.count + delta >= -1000000,
+              controller.count + delta <= 1000000 else {
+            return .rejectedOperation
+        }
         return gate.commitTrusted(app: app, scene: scene, owner: actor,
                                   generation: generation,
                                   expectedRevision: expectedRevision,
