@@ -41,14 +41,28 @@ public final class AttoXPSceneGate {
         return true
     }
 
+    // Trusted host teardown. Unknown scene IDs must not exhaust irreversible
+    // scene tombstones or block a legitimate future registration.
     public func close(scene: UInt64) {
-        guard Thread.isMainThread else { return }
-        if var record = scenes[scene] {
-            record.alive = false
-            scenes[scene] = record
-        }
+        guard Thread.isMainThread, var record = scenes[scene] else { return }
+        record.alive = false
+        scenes[scene] = record
         retiredSceneIDs.insert(scene)
         // Real adapter must cancel event tokens before releasing native views.
+    }
+
+    // Guest-facing bridges must use this owner-checked variant, never the
+    // host-only scene-ID teardown entrypoint above.
+    @discardableResult
+    public func closeOwned(app: UInt64, scene: UInt64, owner: UInt64,
+                           generation: UInt64) -> Bool {
+        guard Thread.isMainThread, var record = scenes[scene],
+              record.alive, record.app == app, record.actor == owner,
+              record.generation == generation else { return false }
+        record.alive = false
+        scenes[scene] = record
+        retiredSceneIDs.insert(scene)
+        return true
     }
 
     // Returns PRE-FLIGHT decision only, NEVER proof of native UI mutation.
