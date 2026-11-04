@@ -31,7 +31,7 @@ jobs:
           xcrun --sdk iphonesimulator swiftc -target arm64-apple-ios17.0-simulator -sdk "$SDK" \
             -emit-library -o .build/libAttoXPCounter.dylib \
             native/AttoXPSceneGate.swift native/AttoXPCounterViewController.swift \
-            native/AttoXPCounterSession.swift native/AttoXPCounterSession.swift
+            native/AttoXPCounterSession.swift
           test -s .build/libAttoXPCounter.dylib
           xcrun vtool -show-build .build/libAttoXPCounter.dylib | grep -i simulator
           xcrun lipo -info .build/libAttoXPCounter.dylib | grep arm64
