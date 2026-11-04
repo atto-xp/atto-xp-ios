@@ -1,0 +1,32 @@
+name: AttoXP iOS Simulator smoke
+on:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  simulator:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2, fixed upstream commit
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Verify exact source head
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+      - name: Vendored sources match SHA256SUMS
+        run: cd vendor/attoxp && shasum -a 256 -c SHA256SUMS
+      - name: Counter on real UIKit widgets in the Simulator
+        run: AXP_APP_NAME=counter AXP_ACTION=smoke AXP_OUT=$PWD/.build/counter bash scripts/build-sim.sh
+      - name: Navigation on real UIKit widgets in the Simulator
+        run: AXP_APP_NAME=navigation AXP_ACTION=smoke AXP_OUT=$PWD/.build/navigation bash scripts/build-sim.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2, fixed upstream commit
+        if: always()
+        with:
+          name: ios-sim-smoke
+          path: |
+            .build/*/smoke.png
+            .build/*/smoke.log
