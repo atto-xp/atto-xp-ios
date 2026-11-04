@@ -1,0 +1,37 @@
+name: AttoXP iOS Swift source parse only
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  swift-source-parse:
+    runs-on: macos-15
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Verify exact source head
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+      - name: Swift syntax parsing (NOT UIKit link, guest or simulator)
+        run: xcrun swiftc -parse native/AttoXPSceneGate.swift
+      - name: Type-check native UIKit gate against iOS Simulator SDK (NOT guest/link)
+        shell: bash
+        run: |
+          SDK="$(xcrun --sdk iphonesimulator --show-sdk-path)"
+          xcrun --sdk iphonesimulator swiftc -target arm64-apple-ios17.0-simulator -sdk "$SDK" -typecheck native/AttoXPSceneGate.swift
+      - name: Compile and link real UIKit counter view for iOS Simulator arm64
+        shell: bash
+        run: |
+          mkdir -p .build
+          SDK="$(xcrun --sdk iphonesimulator --show-sdk-path)"
+          xcrun --sdk iphonesimulator swiftc -target arm64-apple-ios17.0-simulator -sdk "$SDK" \
+            -emit-library -o .build/libAttoXPCounter.dylib \
+            native/AttoXPSceneGate.swift native/AttoXPCounterViewController.swift \
+            native/AttoXPCounterSession.swift
+          test -s .build/libAttoXPCounter.dylib
+          xcrun vtool -show-build .build/libAttoXPCounter.dylib | grep -i simulator
+          xcrun lipo -info .build/libAttoXPCounter.dylib | grep arm64

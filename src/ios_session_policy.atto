@@ -1,0 +1,16 @@
+// Pure AttoLang source policy for a single iOS UI-thread commit turn.
+define module ios_session_policy as
+  pub fnc can_commit(bool main_thread, bool scene_live,
+                     bool owner_matches, bool grant_current,
+                     bool reentrant, int expected, int actual): bool {
+    return main_thread && scene_live && owner_matches &&
+      grant_current && !reentrant && expected >= 0 &&
+      expected == actual;
+  }
+  pub fnc self_check(): bool {
+    return can_commit(true,true,true,true,false,2,2) &&
+      !can_commit(false,true,true,true,false,2,2) &&
+      !can_commit(true,true,true,true,true,2,2) &&
+      !can_commit(true,true,true,true,false,1,2);
+  }
+end
