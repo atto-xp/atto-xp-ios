@@ -13,3 +13,12 @@ must be verified under native tests.
 iOS release must use signed bundled executable features, not downloaded
 feature-changing code. Xcode/SDK compilation, simulator, signing, physical
 device and compiler-produced `.atto` evidence are all pending.
+
+## Failed-return quarantine
+
+A synchronous UIKit mutation returning `false` is now treated as an unknown
+partial native commit and permanently retires the scene, exactly as for a
+throwing callback. A native view operation can have side effects before
+returning false, so reporting a safely rejected operation without fencing
+was unsound. This behavior is type-checked against the iOS Simulator SDK,
+not yet proven by a simulator runtime test.
