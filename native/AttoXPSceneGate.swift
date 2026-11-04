@@ -41,28 +41,41 @@ public final class AttoXPSceneGate {
         return true
     }
 
-    // Trusted host teardown. Unknown scene IDs must not exhaust irreversible
-    // scene tombstones or block a legitimate future registration.
-    public func close(scene: UInt64) {
-        guard Thread.isMainThread, var record = scenes[scene] else { return }
+    /// Native runtime only: a scene may be retired solely by its
+    /// currently authorized actor/generation, never by an unrelated caller.
+    @discardableResult
+    public func close(app: UInt64, scene: UInt64, owner: UInt64,
+                      generation: UInt64, actorGrant: Bool) -> AttoXPSceneDecision {
+        guard Thread.isMainThread else { return .wrongUIThread }
+        guard var record = scenes[scene], record.alive,
+              record.app == app, record.actor == owner,
+              record.generation == generation else {
+            return .staleOrWrongOwner
+        }
+        guard actorGrant else { return .permissionDenied }
         record.alive = false
         scenes[scene] = record
         retiredSceneIDs.insert(scene)
         // Real adapter must cancel event tokens before releasing native views.
+        return .committed
     }
 
-    // Guest-facing bridges must use this owner-checked variant, never the
-    // host-only scene-ID teardown entrypoint above.
+    /// Checked terminal retirement for commands tied to a scene revision.
+    /// Identity and grant must originate from the trusted native runtime.
     @discardableResult
-    public func closeOwned(app: UInt64, scene: UInt64, owner: UInt64,
-                           generation: UInt64) -> Bool {
-        guard Thread.isMainThread, var record = scenes[scene],
-              record.alive, record.app == app, record.actor == owner,
-              record.generation == generation else { return false }
-        record.alive = false
-        scenes[scene] = record
-        retiredSceneIDs.insert(scene)
-        return true
+    public func closeAtRevision(app: UInt64, scene: UInt64, owner: UInt64,
+                                generation: UInt64, expectedRevision: UInt64,
+                                actorGrant: Bool) -> AttoXPSceneDecision {
+        guard Thread.isMainThread else { return .wrongUIThread }
+        guard let record = scenes[scene], record.alive,
+              record.app == app, record.actor == owner,
+              record.generation == generation else {
+            return .staleOrWrongOwner
+        }
+        guard actorGrant else { return .permissionDenied }
+        guard record.revision == expectedRevision else { return .staleRevision }
+        return close(app: app, scene: scene, owner: owner,
+                     generation: generation, actorGrant: true)
     }
 
     // Returns PRE-FLIGHT decision only, NEVER proof of native UI mutation.
