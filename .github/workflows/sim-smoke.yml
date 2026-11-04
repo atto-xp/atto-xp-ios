@@ -27,6 +27,7 @@ jobs:
         if: always()
         with:
           name: ios-sim-smoke
+          include-hidden-files: true
           path: |
             .build/*/smoke.png
             .build/*/smoke.log
