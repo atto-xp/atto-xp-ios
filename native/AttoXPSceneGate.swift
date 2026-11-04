@@ -41,14 +41,23 @@ public final class AttoXPSceneGate {
         return true
     }
 
-    public func close(scene: UInt64) {
-        guard Thread.isMainThread else { return }
-        // Unknown IDs cannot preemptively tombstone a future scene.
-        guard var record = scenes[scene] else { return }
+    /// Native runtime only: a scene may be retired solely by its
+    /// currently authorized actor/generation, never by an unrelated caller.
+    @discardableResult
+    public func close(app: UInt64, scene: UInt64, owner: UInt64,
+                      generation: UInt64, actorGrant: Bool) -> AttoXPSceneDecision {
+        guard Thread.isMainThread else { return .wrongUIThread }
+        guard var record = scenes[scene], record.alive,
+              record.app == app, record.actor == owner,
+              record.generation == generation else {
+            return .staleOrWrongOwner
+        }
+        guard actorGrant else { return .permissionDenied }
         record.alive = false
         scenes[scene] = record
         retiredSceneIDs.insert(scene)
         // Real adapter must cancel event tokens before releasing native views.
+        return .committed
     }
 
     // Returns PRE-FLIGHT decision only, NEVER proof of native UI mutation.
