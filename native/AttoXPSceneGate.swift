@@ -60,6 +60,24 @@ public final class AttoXPSceneGate {
         return .committed
     }
 
+    /// Checked terminal retirement for commands tied to a scene revision.
+    /// Identity and grant must originate from the trusted native runtime.
+    @discardableResult
+    public func closeAtRevision(app: UInt64, scene: UInt64, owner: UInt64,
+                                generation: UInt64, expectedRevision: UInt64,
+                                actorGrant: Bool) -> AttoXPSceneDecision {
+        guard Thread.isMainThread else { return .wrongUIThread }
+        guard let record = scenes[scene], record.alive,
+              record.app == app, record.actor == owner,
+              record.generation == generation else {
+            return .staleOrWrongOwner
+        }
+        guard actorGrant else { return .permissionDenied }
+        guard record.revision == expectedRevision else { return .staleRevision }
+        return close(app: app, scene: scene, owner: owner,
+                     generation: generation, actorGrant: true)
+    }
+
     // Returns PRE-FLIGHT decision only, NEVER proof of native UI mutation.
     public func preflight(app: UInt64, scene: UInt64, owner: UInt64,
                           generation: UInt64, expectedRevision: UInt64,

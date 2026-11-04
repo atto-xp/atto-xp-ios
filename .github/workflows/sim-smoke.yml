@@ -23,6 +23,20 @@ jobs:
         run: AXP_APP_NAME=counter AXP_ACTION=smoke AXP_OUT=$PWD/.build/counter bash scripts/build-sim.sh
       - name: Navigation on real UIKit widgets in the Simulator
         run: AXP_APP_NAME=navigation AXP_ACTION=smoke AXP_OUT=$PWD/.build/navigation bash scripts/build-sim.sh
+      - name: Execute owner and revision-fenced close negatives on iOS Simulator
+        shell: bash
+        run: |
+          SDK="$(xcrun --sdk iphonesimulator --show-sdk-path)"
+          mkdir -p .build
+          xcrun --sdk iphonesimulator swiftc -parse-as-library -swift-version 5 -O \
+            -target arm64-apple-ios17.0-simulator -sdk "$SDK" \
+            native/AttoXPSceneGate.swift tests/SceneCloseAuditMain.swift \
+            -o .build/AttoXPSceneCloseAudit
+          codesign --force --sign - .build/AttoXPSceneCloseAudit
+          device="$(xcrun simctl list devices booted | grep -m1 'iPhone' | grep -oE '[0-9A-F-]{36}')"
+          test -n "$device"
+          xcrun simctl spawn "$device" "$PWD/.build/AttoXPSceneCloseAudit" | tee .build/close-audit.log
+          grep -F 'AXP_IOS_CLOSE_REVISION_SIM_PASS' .build/close-audit.log
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2, fixed upstream commit
         if: always()
         with:
