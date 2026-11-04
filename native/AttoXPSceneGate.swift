@@ -99,8 +99,21 @@ public final class AttoXPSceneGate {
         defer { committing = false }
         do {
             guard try mutation() else { return .rejectedOperation }
-            record.revision += 1
-            scenes[scene] = record
+            // UIKit callbacks may synchronously close the scene. Never let
+            // our earlier value-type Record snapshot resurrect it.
+            guard var latest = scenes[scene], latest.alive,
+                  latest.app == app, latest.actor == owner,
+                  latest.generation == generation,
+                  latest.revision == expectedRevision else {
+                if var retired = scenes[scene] {
+                    retired.alive = false
+                    scenes[scene] = retired
+                }
+                retiredSceneIDs.insert(scene)
+                return .quarantined
+            }
+            latest.revision += 1
+            scenes[scene] = latest
             return .committed
         } catch {
             // A failed UIKit mutation cannot always be rolled back.
