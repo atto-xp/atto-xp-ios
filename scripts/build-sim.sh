@@ -56,7 +56,7 @@ case "$action" in
       grep -q 'AXP_SMOKE' "$log" && break
       sleep 0.2
     done
-    sleep 0.5
+    sleep 2
     xcrun simctl io "$device" screenshot "$out/smoke.png" >/dev/null 2>&1 || true
     kill "$launch" 2>/dev/null || true
     cat "$log"

@@ -91,7 +91,7 @@ private func quarantined(_ ctx: UnsafeMutableRawPointer?, _ why: axp_ui_result) 
 
 private func smokePress(_ ctx: UnsafeMutableRawPointer?, _ id: UInt32) -> Int32 {
     MainActor.assumeIsolated {
-        guard id <= AXP_UI_MAX_NODES, let button = views[Int(id)] as? AXPButton else { return 0 }
+        guard id <= AXP_UI_MAX_NODES, let button = views[Int(id)] as? AXPButton, button.window != nil else { return 0 }
         button.sendActions(for: .touchUpInside)
         return 1
     }
@@ -102,6 +102,7 @@ private func smokeRead(
 ) -> Int32 {
     MainActor.assumeIsolated {
         guard id <= AXP_UI_MAX_NODES, let out else { return 0 }
+        guard views[Int(id)]?.window != nil else { return 0 }
         let string: String?
         switch views[Int(id)] {
         case let button as UIButton: string = button.title(for: .normal)
@@ -114,12 +115,20 @@ private func smokeRead(
     }
 }
 
+private func smokeReady(_ ctx: UnsafeMutableRawPointer?) -> Int32 {
+    MainActor.assumeIsolated {
+        guard UIApplication.shared.applicationState == .active,
+              let window = rootContainer?.window, window.isKeyWindow else { return 0 }
+        return 1
+    }
+}
+
 @main
 final class Delegate: UIResponder, UIApplicationDelegate {
     static var shared: Delegate!
     var window: UIWindow?
     private var smoke = axp_smoke()
-    private var driver = axp_smoke_driver(ctx: nil, press: smokePress, read_text: smokeRead)
+    private var driver = axp_smoke_driver(ctx: nil, press: smokePress, read_text: smokeRead, ready: smokeReady)
     private var timer: Timer?
 
     func application(
@@ -183,7 +192,7 @@ final class Delegate: UIResponder, UIApplicationDelegate {
         fflush(stdout)
         // Leaves the final screen up long enough for `simctl io screenshot`.
         let code: Int32 = status == AXP_SMOKE_PASS ? 0 : 1
-        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { exit(code) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 8) { exit(code) }
     }
 
     func applicationWillTerminate(_ application: UIApplication) {
