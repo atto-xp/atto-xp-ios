@@ -43,10 +43,10 @@ public final class AttoXPSceneGate {
 
     public func close(scene: UInt64) {
         guard Thread.isMainThread else { return }
-        if var record = scenes[scene] {
-            record.alive = false
-            scenes[scene] = record
-        }
+        // Unknown IDs cannot preemptively tombstone a future scene.
+        guard var record = scenes[scene] else { return }
+        record.alive = false
+        scenes[scene] = record
         retiredSceneIDs.insert(scene)
         // Real adapter must cancel event tokens before releasing native views.
     }
