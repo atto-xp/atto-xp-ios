@@ -26,47 +26,54 @@ struct SceneFormalRefinement {
                     generation: 3, expectedRevision: 0, actorGrant: true)
                     == .committed, "trusted retirement")
             }
-            for app in [UInt64(1), UInt64(2)]
-            for scene in [UInt64(70), UInt64(71)]
-            for owner in [UInt64(4), UInt64(9)]
-            for generation in [UInt64(3), UInt64(8)]
-            for revision in [UInt64(0), UInt64(1)]
-            for size in bytes
-            for count in operations
-            for os in flags
-            for entitlement in flags
-            for actorGrant in flags {
-                // Independent decision oracle with ordered authority checks.
-                let identity = !retired && app == 1 && scene == 70 &&
-                    owner == 4 && generation == 3
-                let expected: AttoXPSceneDecision
-                if !identity {
-                    expected = .staleOrWrongOwner
-                } else if !(os && entitlement && actorGrant) {
-                    expected = .permissionDenied
-                } else if !(size > 0 && size <= 65536 &&
-                            count > 0 && count <= 256) {
-                    expected = .quotaExceeded
-                } else if revision != 0 {
-                    expected = .staleRevision
-                } else {
-                    expected = .admissibleForNativeValidation
+            for mask in 0..<32 {
+                let app: UInt64 = (mask & 1) == 0 ? 1 : 2
+                let scene: UInt64 = (mask & 2) == 0 ? 70 : 71
+                let owner: UInt64 = (mask & 4) == 0 ? 4 : 9
+                let generation: UInt64 = (mask & 8) == 0 ? 3 : 8
+                let revision: UInt64 = (mask & 16) == 0 ? 0 : 1
+                for size in bytes {
+                    for count in operations {
+                        for permissions in 0..<8 {
+                            let os = (permissions & 1) != 0
+                            let entitlement = (permissions & 2) != 0
+                            let actorGrant = (permissions & 4) != 0
+                            // Independent decision oracle with ordered authority checks.
+                            let identity = !retired && app == 1 && scene == 70 &&
+                                owner == 4 && generation == 3
+                            let expected: AttoXPSceneDecision
+                            if !identity {
+                                expected = .staleOrWrongOwner
+                            } else if !(os && entitlement && actorGrant) {
+                                expected = .permissionDenied
+                            } else if !(size > 0 && size <= 65536 &&
+                                        count > 0 && count <= 256) {
+                                expected = .quotaExceeded
+                            } else if revision != 0 {
+                                expected = .staleRevision
+                            } else {
+                                expected = .admissibleForNativeValidation
+                            }
+                            let observed = gate.preflight(app: app, scene: scene, owner: owner,
+                                generation: generation, expectedRevision: revision,
+                                encodedBytes: size, operations: count, osPermission: os,
+                                entitlement: entitlement, actorGrant: actorGrant)
+                            checked += 1
+                            require(observed == expected,
+                                "preflight case \(checked): \(observed) vs \(expected)")
+                        }
+                    }
                 }
-                let observed = gate.preflight(app: app, scene: scene, owner: owner,
-                    generation: generation, expectedRevision: revision,
-                    encodedBytes: size, operations: count, osPermission: os,
-                    entitlement: entitlement, actorGrant: actorGrant)
-                checked += 1
-                require(observed == expected, "preflight case \(checked): \(observed) vs \(expected)")
             }
         }
 
         // Each attempted close has a FRESH scene, so no previous transition
         // can accidentally make a wrong-owner or stale-generation test pass.
-        for owner in [UInt64(4), UInt64(5)]
-        for generation in [UInt64(3), UInt64(4)]
-        for revision in [UInt64(0), UInt64(1)]
-        for grant in flags {
+        for mask in 0..<16 {
+            let owner: UInt64 = (mask & 1) == 0 ? 4 : 5
+            let generation: UInt64 = (mask & 2) == 0 ? 3 : 4
+            let revision: UInt64 = (mask & 4) == 0 ? 0 : 1
+            let grant = (mask & 8) != 0
             let gate = AttoXPSceneGate()
             require(gate.register(app: 1, scene: 70, owner: 4, generation: 3),
                 "close register")
