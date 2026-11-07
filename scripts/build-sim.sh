@@ -52,11 +52,20 @@ case "$action" in
     log="$out/smoke.log"
     SIMCTL_CHILD_AXP_SMOKE=1 xcrun simctl launch --terminate-running-process --console-pty "$device" "org.attoxp.$app" > "$log" 2>&1 &
     launch=$!
-    for _ in $(seq 1 300); do
-      grep -q 'AXP_SMOKE' "$log" && break
+    # A first launch on a cold simulator can take minutes. Giving up early would capture
+    # the home screen, and could fail a healthy run once the result arrived too late.
+    seen=""
+    for _ in $(seq 1 1500); do
+      if grep -q 'AXP_SMOKE' "$log"; then seen=1; break; fi
       sleep 0.2
     done
-    sleep 0.5
+    if [ -z "$seen" ]; then
+      echo "no smoke result after 5 minutes" >&2
+      cat "$log" >&2
+      kill "$launch" 2>/dev/null || true
+      exit 1
+    fi
+    sleep 2
     xcrun simctl io "$device" screenshot "$out/smoke.png" >/dev/null 2>&1 || true
     kill "$launch" 2>/dev/null || true
     cat "$log"
