@@ -16,9 +16,55 @@ final class AXPDrainFence {
     private let lock = NSLock()
     private var activeAddress: UInt = 0
     private var lifetime: UInt64
+    // A callback's origin is allocated before axp_app_create, then carried
+    // unchanged in adapter.ctx. A recycled native address cannot mint a new
+    // lifetime ticket for a callback from an older app registration.
+    private var nextOrigin: UInt64 = 0
+    private var reservedOrigin: UInt64 = 0
+    private var activeOrigin: UInt64 = 0
 
     init(initialLifetime: UInt64 = 0) {
         lifetime = initialLifetime
+    }
+
+    // Reserve an app-specific callback identity before giving native C an
+    // adapter. This identity is an opaque integer carried as a non-dereferenced
+    // void*; it must never be treated as an owned pointer or capability.
+    func reserveOrigin() -> UInt? {
+        guard Thread.isMainThread else { return nil }
+        lock.lock()
+        defer { lock.unlock() }
+        guard activeAddress == 0, nextOrigin < UInt64(UInt.max) else { return nil }
+        nextOrigin += 1
+        reservedOrigin = nextOrigin
+        return UInt(nextOrigin)
+    }
+
+    // Production binding requires both the allocated C address and the
+    // pre-registered callback origin. Never accept a stale reserved origin.
+    @discardableResult
+    func bind(address: UInt, origin: UInt) -> Bool {
+        guard Thread.isMainThread else { return false }
+        lock.lock()
+        defer { lock.unlock() }
+        guard address != 0, activeAddress == 0, lifetime < UInt64.max,
+              origin != 0, reservedOrigin != 0,
+              UInt64(origin) == reservedOrigin else { return false }
+        lifetime += 1
+        activeAddress = address
+        activeOrigin = UInt64(origin)
+        reservedOrigin = 0
+        return true
+    }
+
+    // Used by production post_drain: both the old callback's immutable
+    // origin and the current native allocation must match atomically.
+    func ticket(address: UInt, origin: UInt) -> AXPDrainTicket? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard address != 0, activeAddress == address, origin != 0,
+              activeOrigin != 0, UInt64(origin) == activeOrigin else { return nil }
+        return AXPDrainTicket(address: address, lifetime: lifetime)
     }
 
     // Binding native ownership is a UI-thread-only operation. Background C
@@ -33,6 +79,8 @@ final class AXPDrainFence {
         }
         lifetime += 1
         activeAddress = address
+        activeOrigin = 0
+        reservedOrigin = 0
         return true
     }
 
@@ -44,6 +92,7 @@ final class AXPDrainFence {
         defer { lock.unlock() }
         guard address != 0, activeAddress == address else { return false }
         activeAddress = 0
+        activeOrigin = 0
         return true
     }
 
