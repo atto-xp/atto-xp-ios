@@ -1,12 +1,14 @@
 import Foundation
 
+private func check(_ ok: Bool, _ label: String) {
+    guard ok else { fatalError("AXP_DRAIN_FENCE_FAIL: \(label)") }
+}
+
 @main
 struct DrainFenceHostMain {
     static func main() {
-        func check(_ ok: Bool, _ label: String) {
-            guard ok else { fatalError("AXP_DRAIN_FENCE_FAIL: \(label)") }
-        }
         let fence = AXPDrainFence()
+        check(Thread.isMainThread, "test owner is main thread")
         check(fence.ticket(address: 0x1234) == nil, "unbound pointer")
         check(!fence.bind(address: 0), "zero pointer")
         check(fence.bind(address: 0x1234), "first bind")
@@ -16,6 +18,19 @@ struct DrainFenceHostMain {
             fatalError("missing first ticket")
         }
         check(fence.accepts(old), "live ticket")
+        // Worker callbacks may inspect active lifetime tickets, but never
+        // bind, retire, or authorize a native dereference off the UI thread.
+        let workerDone = DispatchSemaphore(value: 0)
+        Thread {
+            check(!Thread.isMainThread, "worker must not run on main")
+            check(!fence.bind(address: 0x5678), "background bind denied")
+            check(!fence.revoke(address: 0x1234), "background revoke denied")
+            check(!fence.accepts(old), "background dereference denied")
+            check(fence.ticket(address: 0x1234) == old, "worker can snapshot ticket")
+            workerDone.signal()
+        }.start()
+        check(workerDone.wait(timeout: .now() + 5) == .success, "worker finished")
+        check(fence.accepts(old), "background operations did not retire owner")
         check(!fence.revoke(address: 0x5678), "foreign revoke")
         check(fence.accepts(old), "foreign revoke did not damage owner")
         check(fence.revoke(address: 0x1234), "terminal revoke")
@@ -54,5 +69,6 @@ struct DrainFenceHostMain {
         check(!nearMax.bind(address: 77), "no lifetime wrap")
         check(!nearMax.accepts(final), "no stale final lifetime")
         print("AXP_DRAIN_FENCE_HOST_PASS rounds=20000")
+        print("AXP_DRAIN_FENCE_WRONG_THREAD_DENIAL_PASS")
     }
 }

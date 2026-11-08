@@ -42,7 +42,8 @@ private func createNode(
         default:
             return AXP_UI_UNSUPPORTED
         }
-        views[Int(id)] = view
+        // Do not publish a node slot until UIKit attachment succeeds. An
+        // invalid parent must not leave a ghost node in the adapter table.
         if parent == 0 {
             guard let container = rootContainer else { return AXP_UI_UNSUPPORTED }
             view.translatesAutoresizingMaskIntoConstraints = false
@@ -58,6 +59,7 @@ private func createNode(
         } else {
             return AXP_UI_UNSUPPORTED
         }
+        views[Int(id)] = view
         return AXP_UI_OK
     }
 }

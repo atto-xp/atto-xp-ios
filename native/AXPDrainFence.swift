@@ -21,9 +21,11 @@ final class AXPDrainFence {
         lifetime = initialLifetime
     }
 
-    // Only the trusted host may bind; refuse a second app and epoch overflow.
+    // Binding native ownership is a UI-thread-only operation. Background C
+    // callbacks may acquire tickets, but cannot publish or retire app memory.
     @discardableResult
     func bind(address: UInt) -> Bool {
+        guard Thread.isMainThread else { return false }
         lock.lock()
         defer { lock.unlock() }
         guard address != 0, activeAddress == 0, lifetime < UInt64.max else {
@@ -37,6 +39,7 @@ final class AXPDrainFence {
     // Must happen on the UI thread BEFORE axp_app_close/axp_app_destroy.
     @discardableResult
     func revoke(address: UInt) -> Bool {
+        guard Thread.isMainThread else { return false }
         lock.lock()
         defer { lock.unlock() }
         guard address != 0, activeAddress == address else { return false }
@@ -52,8 +55,10 @@ final class AXPDrainFence {
         return AXPDrainTicket(address: address, lifetime: lifetime)
     }
 
-    // Call on the UI thread just before dereferencing the native app pointer.
+    // Fail closed when misused outside UIKit's main thread; only the queued
+    // UI callback may revalidate a ticket immediately before native access.
     func accepts(_ ticket: AXPDrainTicket) -> Bool {
+        guard Thread.isMainThread else { return false }
         lock.lock()
         defer { lock.unlock() }
         return ticket.address != 0 && activeAddress == ticket.address &&

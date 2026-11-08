@@ -21,12 +21,14 @@ jobs:
       - name: Execute native drain lifetime and ABA negatives (host model only)
         shell: bash
         run: |
+          set -euo pipefail
           mkdir -p .build
-          xcrun swiftc -parse-as-library -swift-version 5 -O \
+          xcrun swiftc -parse-as-library -swift-version 5 -O -warnings-as-errors \
             native/AXPDrainFence.swift tests/DrainFenceHostMain.swift \
             -o .build/AXPDrainFenceHost
           ./.build/AXPDrainFenceHost | tee .build/drain-fence-host.log
           grep -Fx 'AXP_DRAIN_FENCE_HOST_PASS rounds=20000' .build/drain-fence-host.log
+          grep -Fx 'AXP_DRAIN_FENCE_WRONG_THREAD_DENIAL_PASS' .build/drain-fence-host.log
       - name: Type-check native UIKit gate against iOS Simulator SDK (NOT guest/link)
         shell: bash
         run: |

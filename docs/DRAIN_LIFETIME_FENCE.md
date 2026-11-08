@@ -14,6 +14,11 @@ cannot protect a pointer that has already been freed.
 
 - `AXPDrainFence` binds one nonzero native address to a monotonically
   increasing lifetime; it never wraps at `UInt64.max`.
+- `bind`, `revoke`, and `accepts` reject off-main-thread calls. The C
+  callback may snapshot a ticket from a worker, but may not authorize native
+  dereference or mutate ownership from a worker.
+- Failed UIKit node insertion must not populate `views[id]` before its parent
+  attachment succeeds; invalid parents leave no stale adapter node.
 - The C `post_drain` callback obtains a ticket under `NSLock` before
   dispatching work to the main queue. Unknown/foreign addresses are denied.
 - The main queue revalidates *both* address and lifetime before dereferencing.
@@ -38,9 +43,12 @@ swiftc -parse-as-library -swift-version 5 -O \
 /tmp/AXPDrainFenceHost
 ```
 
-Expected marker: `AXP_DRAIN_FENCE_HOST_PASS rounds=20000`. Tests cover
+Expected markers: `AXP_DRAIN_FENCE_HOST_PASS rounds=20000` and
+`AXP_DRAIN_FENCE_WRONG_THREAD_DENIAL_PASS`. Tests cover
 foreign callbacks, invalid bind/revoke, queued post-destroy drains,
-same-address reuse over 20,000 retirements, and generation exhaustion.
+same-address reuse over 20,000 retirements, generation exhaustion, and
+worker-thread owner/dereference denial. UIKit invalid-parent rejection is
+source-reviewed but still requires a real iOS Simulator run.
 
 The iOS simulator build must compile `AXPDrainFence.swift` into the
 actual UIKit adapter; the exact-head macOS CI workflow runs the independent
