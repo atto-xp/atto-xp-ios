@@ -18,6 +18,15 @@ jobs:
         run: test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
       - name: Swift syntax parsing (NOT UIKit link, guest or simulator)
         run: xcrun swiftc -parse native/AttoXPSceneGate.swift
+      - name: Execute native drain lifetime and ABA negatives (host model only)
+        shell: bash
+        run: |
+          mkdir -p .build
+          xcrun swiftc -parse-as-library -swift-version 5 -O \
+            native/AXPDrainFence.swift tests/DrainFenceHostMain.swift \
+            -o .build/AXPDrainFenceHost
+          ./.build/AXPDrainFenceHost | tee .build/drain-fence-host.log
+          grep -Fx 'AXP_DRAIN_FENCE_HOST_PASS rounds=20000' .build/drain-fence-host.log
       - name: Type-check native UIKit gate against iOS Simulator SDK (NOT guest/link)
         shell: bash
         run: |
