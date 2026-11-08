@@ -40,6 +40,17 @@ jobs:
           ./.build/AXPDrainFenceInterleaveHost | tee .build/drain-interleave-host.log
           grep -Fx 'AXP_DRAIN_FENCE_INTERLEAVE_HOST_PASS rounds=4096' .build/drain-interleave-host.log
           grep -Fx 'AXP_DRAIN_FENCE_INTERLEAVE_WRONG_THREAD_DENIED' .build/drain-interleave-host.log
+      - name: Execute late old-origin callback and reused-address negative (host-only)
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p .build
+          xcrun swiftc -parse-as-library -swift-version 5 -O -warnings-as-errors \
+            native/AXPDrainFence.swift tests/DrainOriginHostMain.swift \
+            -o .build/AXPDrainOriginHost
+          ./.build/AXPDrainOriginHost | tee .build/drain-origin-host.log
+          grep -Fx 'AXP_CALLBACK_ORIGIN_LATE_REUSE_PASS rounds=4096' .build/drain-origin-host.log
+          grep -Fx 'AXP_CALLBACK_ORIGIN_WRONG_THREAD_DENIED' .build/drain-origin-host.log
       - name: Type-check native UIKit gate against iOS Simulator SDK (NOT guest/link)
         shell: bash
         run: |
