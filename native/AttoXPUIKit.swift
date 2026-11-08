@@ -155,12 +155,21 @@ final class Delegate: UIResponder, UIApplicationDelegate {
 
         var adapter = axp_adapter_v1()
         adapter.struct_size = UInt32(MemoryLayout<axp_adapter_v1>.size)
+        // Allocate an origin before registering native C callbacks. This
+        // non-dereferenced opaque ctx value follows the original app's
+        // callback even if malloc later reuses the exact same C address.
+        let callbackOrigin = AXPDrainFence.shared.reserveOrigin()
+        adapter.ctx = callbackOrigin.flatMap { UnsafeMutableRawPointer(bitPattern: $0) }
         adapter.is_ui_thread = { _ in Thread.isMainThread ? 1 : 0 }
-        adapter.post_drain = { _, target in
-            // The C callback supplies a borrowed pointer, not retained ownership.
-            // Snapshot a generation-fenced ticket before crossing the queue.
-            guard let target,
-                  let ticket = AXPDrainFence.shared.ticket(address: UInt(bitPattern: target))
+        adapter.post_drain = { originCtx, target in
+            // Pointer equality alone is insufficient: an old callback may
+            // arrive only after the native allocator reuses its old address.
+            // Validate the origin carried in C's adapter ctx atomically with
+            // address and lifetime before minting a queued drain ticket.
+            guard let originCtx, let target,
+                  let ticket = AXPDrainFence.shared.ticket(
+                      address: UInt(bitPattern: target),
+                      origin: UInt(bitPattern: originCtx))
             else { return }
             DispatchQueue.main.async {
                 // Always recheck on the UI queue: shutdown may have destroyed
@@ -175,9 +184,13 @@ final class Delegate: UIResponder, UIApplicationDelegate {
         adapter.quarantined = quarantined
 
         var created: OpaquePointer?
-        var status = axp_app_create(axp_guest_linked(), &adapter, &created)
+        // Failure to reserve a nonwrapping origin is terminal for admission.
+        var status = callbackOrigin == nil ? AXP_UI_BAD_ARGUMENT :
+            axp_app_create(axp_guest_linked(), &adapter, &created)
         if status == AXP_UI_OK {
-            if let created, AXPDrainFence.shared.bind(address: UInt(bitPattern: created)) {
+            if let created, let callbackOrigin,
+               AXPDrainFence.shared.bind(address: UInt(bitPattern: created),
+                                        origin: callbackOrigin) {
                 app = created
                 status = axp_app_start(created)
                 if status != AXP_UI_OK {
