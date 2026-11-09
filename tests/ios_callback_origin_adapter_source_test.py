@@ -104,5 +104,10 @@ class OriginAdapterWiringTests(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    unittest.main(verbosity=2)
+    # unittest.main() raises SystemExit before a trailing PASS witness can run.
+    # Emit the witness only after every real test and mutation probe succeeds.
+    suite = unittest.defaultTestLoader.loadTestsFromTestCase(OriginAdapterWiringTests)
+    result = unittest.TextTestRunner(verbosity=2).run(suite)
+    if not result.wasSuccessful():
+        raise SystemExit(1)
     print("AXP_IOS_ORIGIN_PRODUCTION_WIRING_SOURCE_PASS")
