@@ -51,6 +51,15 @@ jobs:
           ./.build/AXPDrainOriginHost | tee .build/drain-origin-host.log
           grep -Fx 'AXP_CALLBACK_ORIGIN_LATE_REUSE_PASS rounds=4096' .build/drain-origin-host.log
           grep -Fx 'AXP_CALLBACK_ORIGIN_WRONG_THREAD_DENIED' .build/drain-origin-host.log
+      - name: Require production callback-origin wiring and mutation negatives (source only)
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 tests/ios_callback_origin_adapter_source_test.py 2>&1 | tee .build/origin-adapter-source.log
+          grep -Fx 'AXP_IOS_ORIGIN_PRODUCTION_WIRING_SOURCE_PASS' .build/origin-adapter-source.log
+          for name in missing-origin-context pointer-instead-of-origin missing-origin-reservation revoke-after-native-destroy missing-fence-origin-equality; do
+            grep -Fx "AXP_IOS_ORIGIN_WIRING_MUTANT_CAUGHT name=$name" .build/origin-adapter-source.log
+          done
       - name: Type-check native UIKit gate against iOS Simulator SDK (NOT guest/link)
         shell: bash
         run: |
