@@ -29,9 +29,24 @@ struct SceneCloseAudit {
         check(gate.closeAtRevision(app: 1, scene: 70, owner: 4,
             generation: 3, expectedRevision: 1,
             actorGrant: true) == .staleRevision, "stale revision")
+        check(gate.admitEvent(app: 1, scene: 70, owner: 4,
+            generation: 3, expectedRevision: 0,
+            actorGrant: true) == .admissibleForNativeValidation, "event valid")
+        check(gate.admitEvent(app: 1, scene: 70, owner: 9,
+            generation: 3, expectedRevision: 0,
+            actorGrant: true) == .staleOrWrongOwner, "event wrong owner")
+        check(gate.admitEvent(app: 1, scene: 70, owner: 4,
+            generation: 3, expectedRevision: 1,
+            actorGrant: true) == .staleRevision, "event stale revision")
+        check(gate.admitEvent(app: 1, scene: 70, owner: 4,
+            generation: 3, expectedRevision: 0,
+            actorGrant: false) == .permissionDenied, "event grant denied")
         check(gate.closeAtRevision(app: 1, scene: 70, owner: 4,
             generation: 3, expectedRevision: 0,
             actorGrant: true) == .committed, "valid close")
+        check(gate.admitEvent(app: 1, scene: 70, owner: 4,
+            generation: 3, expectedRevision: 0,
+            actorGrant: true) == .staleOrWrongOwner, "late event after close")
         check(gate.closeAtRevision(app: 1, scene: 70, owner: 4,
             generation: 3, expectedRevision: 0,
             actorGrant: true) == .staleOrWrongOwner, "replayed close")
