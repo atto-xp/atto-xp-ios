@@ -14,6 +14,11 @@ private func createNode(
     _ text: UnsafePointer<CChar>?, _ token: UnsafePointer<axp_ui_handle_v1>?
 ) -> axp_ui_result {
     MainActor.assumeIsolated {
+        // Do not rely solely on the C wire validator for Swift array safety.
+        guard id > 0, id <= AXP_UI_MAX_NODES,
+              parent <= AXP_UI_MAX_NODES, views[Int(id)] == nil else {
+            return AXP_UI_UNSUPPORTED
+        }
         let string = text.map { String(cString: $0) } ?? ""
         let view: UIView
         switch kind {
@@ -37,7 +42,8 @@ private func createNode(
         default:
             return AXP_UI_UNSUPPORTED
         }
-        views[Int(id)] = view
+        // Do not publish a node slot until UIKit attachment succeeds. An
+        // invalid parent must not leave a ghost node in the adapter table.
         if parent == 0 {
             guard let container = rootContainer else { return AXP_UI_UNSUPPORTED }
             view.translatesAutoresizingMaskIntoConstraints = false
@@ -53,6 +59,7 @@ private func createNode(
         } else {
             return AXP_UI_UNSUPPORTED
         }
+        views[Int(id)] = view
         return AXP_UI_OK
     }
 }
@@ -61,6 +68,7 @@ private func setText(
     _ ctx: UnsafeMutableRawPointer?, _ id: UInt32, _ text: UnsafePointer<CChar>?
 ) -> axp_ui_result {
     MainActor.assumeIsolated {
+        guard id > 0, id <= AXP_UI_MAX_NODES else { return AXP_UI_UNSUPPORTED }
         let string = text.map { String(cString: $0) } ?? ""
         switch views[Int(id)] {
         case let button as UIButton: button.setTitle(string, for: .normal)
@@ -73,6 +81,7 @@ private func setText(
 
 private func removeNode(_ ctx: UnsafeMutableRawPointer?, _ id: UInt32) -> axp_ui_result {
     MainActor.assumeIsolated {
+        guard id > 0, id <= AXP_UI_MAX_NODES else { return AXP_UI_UNSUPPORTED }
         views[Int(id)]?.removeFromSuperview()
         views[Int(id)] = nil
         return AXP_UI_OK
@@ -146,10 +155,28 @@ final class Delegate: UIResponder, UIApplicationDelegate {
 
         var adapter = axp_adapter_v1()
         adapter.struct_size = UInt32(MemoryLayout<axp_adapter_v1>.size)
+        // Allocate an origin before registering native C callbacks. This
+        // non-dereferenced opaque ctx value follows the original app's
+        // callback even if malloc later reuses the exact same C address.
+        let callbackOrigin = AXPDrainFence.shared.reserveOrigin()
+        adapter.ctx = callbackOrigin.flatMap { UnsafeMutableRawPointer(bitPattern: $0) }
         adapter.is_ui_thread = { _ in Thread.isMainThread ? 1 : 0 }
-        adapter.post_drain = { _, target in
-            let address = Int(bitPattern: target)
-            DispatchQueue.main.async { _ = axp_app_drain(OpaquePointer(bitPattern: address)) }
+        adapter.post_drain = { originCtx, target in
+            // Pointer equality alone is insufficient: an old callback may
+            // arrive only after the native allocator reuses its old address.
+            // Validate the origin carried in C's adapter ctx atomically with
+            // address and lifetime before minting a queued drain ticket.
+            guard let originCtx, let target,
+                  let ticket = AXPDrainFence.shared.ticket(
+                      address: UInt(bitPattern: target),
+                      origin: UInt(bitPattern: originCtx))
+            else { return }
+            DispatchQueue.main.async {
+                // Always recheck on the UI queue: shutdown may have destroyed
+                // the allocation, or malloc may have recycled the same address.
+                guard AXPDrainFence.shared.accepts(ticket) else { return }
+                _ = axp_app_drain(OpaquePointer(bitPattern: ticket.address))
+            }
         }
         adapter.create_node = createNode
         adapter.set_text = setText
@@ -157,10 +184,27 @@ final class Delegate: UIResponder, UIApplicationDelegate {
         adapter.quarantined = quarantined
 
         var created: OpaquePointer?
-        var status = axp_app_create(axp_guest_linked(), &adapter, &created)
+        // Failure to reserve a nonwrapping origin is terminal for admission.
+        var status = callbackOrigin == nil ? AXP_UI_BAD_ARGUMENT :
+            axp_app_create(axp_guest_linked(), &adapter, &created)
         if status == AXP_UI_OK {
-            app = created
-            status = axp_app_start(created)
+            if let created, let callbackOrigin,
+               AXPDrainFence.shared.bind(address: UInt(bitPattern: created),
+                                        origin: callbackOrigin) {
+                app = created
+                status = axp_app_start(created)
+                if status != AXP_UI_OK {
+                    // Even a failed guest start may already have posted a drain.
+                    // Revoke first, then close and reclaim on the UI thread.
+                    app = nil
+                    _ = AXPDrainFence.shared.revoke(address: UInt(bitPattern: created))
+                    _ = axp_app_close(created)
+                    axp_app_destroy(created)
+                }
+            } else {
+                if let created { axp_app_destroy(created) }
+                status = AXP_UI_BAD_ARGUMENT
+            }
         }
         let smokeRequested = ProcessInfo.processInfo.environment["AXP_SMOKE"] != nil
         if status != AXP_UI_OK {
@@ -177,7 +221,8 @@ final class Delegate: UIResponder, UIApplicationDelegate {
     }
 
     @objc fileprivate func pressed(_ sender: UIButton) {
-        guard let app, let button = sender as? AXPButton else { return }
+        guard let app, let button = sender as? AXPButton,
+              button.window != nil else { return }
         axp_app_press(app, button.token)
     }
 
@@ -196,13 +241,18 @@ final class Delegate: UIResponder, UIApplicationDelegate {
     }
 
     func applicationWillTerminate(_ application: UIApplication) {
+        timer?.invalidate()
+        timer = nil
         guard let current = app else { return }
-        axp_app_close(current)
+        app = nil
+        // Must precede close/destroy so already-queued callbacks never
+        // dereference a freed C app or a reused allocation.
+        _ = AXPDrainFence.shared.revoke(address: UInt(bitPattern: current))
+        _ = axp_app_close(current)
         for index in views.indices {
             views[index]?.removeFromSuperview()
             views[index] = nil
         }
         axp_app_destroy(current)
-        app = nil
     }
 }
