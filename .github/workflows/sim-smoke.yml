@@ -55,6 +55,21 @@ jobs:
           xcrun simctl spawn "$device" "$PWD/.build/AttoXPSceneFormalRefinement" | tee .build/formal-refinement.log
           grep -F 'IOS_SWIFT_SCENE_FINITE_REFINEMENT_PASS' .build/formal-refinement.log
           echo 'ATTO_GUEST_EXECUTION=NOT_EXECUTED'
+      - name: Execute actor-intent admission negatives on iOS Simulator
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK="$(xcrun --sdk iphonesimulator --show-sdk-path)"
+          mkdir -p .build
+          xcrun --sdk iphonesimulator swiftc -parse-as-library -swift-version 5 -O \
+            -target arm64-apple-ios17.0-simulator -sdk "$SDK" \
+            native/AttoXPSceneGate.swift native/AttoXPUIIntentIngress.swift \
+            tests/ActorUiIngressAuditMain.swift -o .build/AttoXPActorUiIngressAudit
+          codesign --force --sign - .build/AttoXPActorUiIngressAudit
+          device="$(xcrun simctl list devices booted | grep -m1 'iPhone' | grep -oE '[0-9A-F-]{36}')"
+          test -n "$device"
+          xcrun simctl spawn "$device" "$PWD/.build/AttoXPActorUiIngressAudit" | tee .build/intent-ingress-audit.log
+          grep -F 'AXP_IOS_INTENT_SIM_PASS' .build/intent-ingress-audit.log
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2, fixed upstream commit
         if: always()
         with:
@@ -64,3 +79,4 @@ jobs:
             .build/*/smoke.png
             .build/*/smoke.log
             .build/formal-refinement.log
+            .build/intent-ingress-audit.log
