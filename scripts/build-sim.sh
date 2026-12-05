@@ -36,7 +36,8 @@ mkdir -p "$bundle"
 xcrun --sdk iphonesimulator swiftc -parse-as-library -O -swift-version 5 \
   -target "$target" -sdk "$sdk" -import-objc-header "$root/native/AttoXPBridge.h" \
   -Xcc "-I$vendor/atto-xp-abi/include" -Xcc "-I$vendor/atto-xp-runtime/include" \
-  "$root/native/AttoXPUIKit.swift" "${objects[@]}" -o "$bundle/$app"
+  "$root/native/AXPDrainFence.swift" "$root/native/AttoXPUIKit.swift" \
+  "${objects[@]}" -o "$bundle/$app"
 sed "s/__APP__/$app/g" "$root/app/Info.plist" > "$bundle/Info.plist"
 codesign --force --sign - "$bundle"
 echo "built $bundle"

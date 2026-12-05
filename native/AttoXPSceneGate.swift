@@ -161,6 +161,21 @@ public final class AttoXPSceneGate {
         }
     }
 
+    /// Host-only admission for a queued UI event, without performing mutation.
+    /// The trusted adapter supplies the actor grant; the guest cannot forge it.
+    public func admitEvent(app: UInt64, scene: UInt64, owner: UInt64,
+                           generation: UInt64, expectedRevision: UInt64,
+                           actorGrant: Bool) -> AttoXPSceneDecision {
+        guard Thread.isMainThread else { return .wrongUIThread }
+        guard let record = scenes[scene], record.alive,
+              record.app == app, record.actor == owner,
+              record.generation == generation else { return .staleOrWrongOwner }
+        guard actorGrant else { return .permissionDenied }
+        guard !committing else { return .reentrant }
+        guard record.revision == expectedRevision else { return .staleRevision }
+        return .admissibleForNativeValidation
+    }
+
     // Renderer deliberately not provided. No partial UIKit commit is possible.
     public func render(_ data: Data) -> AttoXPSceneDecision {
         return .unsupportedRenderer
