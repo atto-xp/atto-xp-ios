@@ -1,5 +1,5 @@
-// UIKit adapter: AttoXP nodes as real UIStackView, UILabel, UIButton, UISwitch
-// and UISlider.
+// UIKit adapter: AttoXP nodes as real UIStackView, UILabel, UIButton, UISwitch,
+// UISlider and UITextField.
 import UIKit
 
 private final class AXPButton: UIButton {
@@ -51,9 +51,105 @@ private final class AXPSlider: UISlider {
     }
 }
 
+/// One line of text. The user's typing stays as it is; only a new revision from
+/// the guest replaces it.
+private final class AXPField: UITextField, UITextFieldDelegate {
+    var token = axp_ui_handle_v1()
+    let field: Int64 // names the field, also when its node is rebuilt
+    private var revision: Int64 = -1
+    private var unsent = false
+
+    init(field: Int64) {
+        self.field = field
+        super.init(frame: .zero)
+        borderStyle = .roundedRect
+        font = .preferredFont(forTextStyle: .body)
+        adjustsFontForContentSizeCategory = true
+        delegate = self
+        addTarget(self, action: #selector(report), for: [.editingChanged, .editingDidEnd])
+        widthAnchor.constraint(equalToConstant: 240).isActive = true
+    }
+    required init?(coder: NSCoder) { nil }
+
+    func show(_ string: String) -> Bool {
+        Array(string.utf8).withUnsafeBufferPointer { bytes in
+            var parsed = axp_wire_field()
+            guard axp_wire_parse_field(bytes.baseAddress, bytes.count, &parsed) != 0 else { return false }
+            let label = String(decoding: UnsafeBufferPointer(start: parsed.label, count: parsed.label_len), as: UTF8.self)
+            placeholder = label
+            accessibilityLabel = label
+            if parsed.revision != revision {
+                revision = parsed.revision
+                text = String(decoding: UnsafeBufferPointer(start: parsed.contents, count: parsed.contents_len), as: UTF8.self)
+                unsent = false
+            }
+            return true
+        }
+    }
+
+    /// Sends the whole text. While an input method is composing, text the runtime
+    /// refuses waits until the word is finished.
+    @objc func report() {
+        guard let app else { return }
+        if markedTextRange == nil { tidy() }
+        let bytes = Array((text ?? "").utf8CString)
+        unsent = axp_app_edit(app, token, revision, bytes, bytes.count - 1) == AXP_UI_QUOTA
+    }
+    func reportAgain() { if unsent { report() } }
+
+    /// For a press elsewhere, which must see the text the user sees.
+    func finish() {
+        if markedTextRange != nil { unmarkText() }
+        report()
+    }
+
+    /// Pasted line breaks and control characters become spaces, and text that is
+    /// too long is cut after a whole character.
+    private func tidy() {
+        let typed = text ?? ""
+        var kept = ""
+        var size = 0
+        for character in typed {
+            let bytes = Array(character.utf8)
+            let next = axp_wire_valid_line(bytes, bytes.count) != 0 ? character : " "
+            size += next.utf8.count
+            if size > Int(AXP_UI_MAX_FIELD_BYTES) { break }
+            kept.append(next)
+        }
+        if kept == typed { return }
+        let cursor = selectedTextRange.map { offset(from: beginningOfDocument, to: $0.start) }
+        text = kept
+        if let cursor, let place = position(from: beginningOfDocument, offset: cursor) {
+            selectedTextRange = textRange(from: place, to: place)
+        }
+    }
+
+    func textFieldShouldReturn(_ textField: UITextField) -> Bool {
+        // This Enter belongs to the input method.
+        if markedTextRange != nil {
+            finish()
+            return false
+        }
+        report()
+        if let app { axp_app_press(app, token) }
+        resignFirstResponder()
+        return false
+    }
+}
+
 private var app: OpaquePointer?
 private var views = [UIView?](repeating: nil, count: Int(AXP_UI_MAX_NODES) + 1)
 private var rootContainer: UIView?
+private var rootTop: NSLayoutConstraint?
+/// A removed field that the user is typing in. If the same commit creates it again,
+/// this view is used again: a new one would lose the cursor, the keyboard and any
+/// word the input method has not finished.
+private var parked: AXPField?
+
+private func focusedField() -> AXPField? {
+    for case let field as AXPField in views where field.isFirstResponder { return field }
+    return nil
+}
 
 private func createNode(
     _ ctx: UnsafeMutableRawPointer?, _ id: UInt32, _ kind: UInt32, _ parent: UInt32,
@@ -100,6 +196,14 @@ private func createNode(
             slider.addTarget(Delegate.shared, action: #selector(Delegate.slideCancelled(_:)), for: .touchCancel)
             slider.widthAnchor.constraint(equalToConstant: 240).isActive = true
             view = slider
+        case AXP_NODE_FIELD.rawValue:
+            guard let app, let token else { return AXP_UI_BAD_ARGUMENT }
+            let number = axp_app_field(app, token.pointee)
+            let field = parked?.field == number ? parked! : AXPField(field: number)
+            if field === parked { parked = nil }
+            field.token = token.pointee
+            guard field.show(string) else { return AXP_UI_BAD_ARGUMENT }
+            view = field
         default:
             return AXP_UI_UNSUPPORTED
         }
@@ -110,8 +214,10 @@ private func createNode(
             view.translatesAutoresizingMaskIntoConstraints = false
             container.addSubview(view)
             let guide = container.safeAreaLayoutGuide
+            let top = view.topAnchor.constraint(equalTo: guide.topAnchor, constant: 24)
+            rootTop = top
             NSLayoutConstraint.activate([
-                view.topAnchor.constraint(equalTo: guide.topAnchor, constant: 24),
+                top,
                 view.leadingAnchor.constraint(equalTo: guide.leadingAnchor, constant: 24),
                 view.trailingAnchor.constraint(lessThanOrEqualTo: guide.trailingAnchor, constant: -24),
             ])
@@ -136,6 +242,7 @@ private func setText(
         case let label as UILabel: label.text = string
         case let toggle as AXPSwitch: return toggle.show(string) ? AXP_UI_OK : AXP_UI_BAD_ARGUMENT
         case let slider as AXPSlider: return slider.show(string) ? AXP_UI_OK : AXP_UI_BAD_ARGUMENT
+        case let field as AXPField: return field.show(string) ? AXP_UI_OK : AXP_UI_BAD_ARGUMENT
         default: return AXP_UI_UNSUPPORTED
         }
         return AXP_UI_OK
@@ -145,15 +252,32 @@ private func setText(
 private func removeNode(_ ctx: UnsafeMutableRawPointer?, _ id: UInt32) -> axp_ui_result {
     MainActor.assumeIsolated {
         guard id > 0, id <= AXP_UI_MAX_NODES else { return AXP_UI_UNSUPPORTED }
-        views[Int(id)]?.removeFromSuperview()
+        if let field = views[Int(id)] as? AXPField, field.isFirstResponder, let container = rootContainer {
+            // Moving it inside the window keeps it focused, also if its parent goes.
+            container.addSubview(field)
+            parked = field
+        } else {
+            views[Int(id)]?.removeFromSuperview()
+        }
         views[Int(id)] = nil
         return AXP_UI_OK
+    }
+}
+
+private func committed(_ ctx: UnsafeMutableRawPointer?, _ revision: UInt64) {
+    MainActor.assumeIsolated {
+        parked?.removeFromSuperview()
+        parked = nil
+        for case let field as AXPField in views { field.reportAgain() }
+        Delegate.shared.keepFieldVisible()
     }
 }
 
 private func quarantined(_ ctx: UnsafeMutableRawPointer?, _ why: axp_ui_result) {
     MainActor.assumeIsolated {
         guard let container = rootContainer else { return }
+        parked?.removeFromSuperview()
+        parked = nil
         let label = UILabel()
         label.text = "This app stopped (error \(why.rawValue))."
         label.frame = CGRect(x: 24, y: 80, width: 320, height: 24)
@@ -170,6 +294,7 @@ private func smokePress(_ ctx: UnsafeMutableRawPointer?, _ id: UInt32) -> Int32 
             // What a tap ends in: the switch has already moved.
             toggle.setOn(!toggle.isOn, animated: false)
             toggle.sendActions(for: .valueChanged)
+        case let field as AXPField: _ = field.textFieldShouldReturn(field)
         default: return 0
         }
         return 1
@@ -196,6 +321,40 @@ private func smokePick(_ ctx: UnsafeMutableRawPointer?, _ id: UInt32, _ picked: 
     }
 }
 
+private var typingIn: Int64 = 0
+private var composing = false
+private var timesKeyboardHid = 0
+
+/// Goes on typing like a user, without touching the focus or the cursor. Text that
+/// isn't ASCII goes in the way an input method does it, and stays unfinished until
+/// the next call, so a field that was rebuilt in between must still be composing.
+private func smokeType(_ ctx: UnsafeMutableRawPointer?, _ id: UInt32, _ text: UnsafePointer<CChar>?) -> Int32 {
+    MainActor.assumeIsolated {
+        guard id <= AXP_UI_MAX_NODES, let text, let field = views[Int(id)] as? AXPField, field.window != nil else { return 0 }
+        let wanted = String(cString: text)
+        if typingIn != field.field || field.text == "" {
+            guard field.becomeFirstResponder() else { return 0 }
+            typingIn = field.field
+            composing = false
+            timesKeyboardHid = 0
+        }
+        guard field.isFirstResponder, timesKeyboardHid == 0,
+              composing == (field.markedTextRange != nil) else { return 0 }
+        field.unmarkText()
+        for _ in 0..<300 where !wanted.hasPrefix(field.text ?? "") { field.deleteBackward() }
+        for character in wanted.dropFirst((field.text ?? "").count) {
+            field.unmarkText()
+            if character.isASCII {
+                field.insertText(String(character))
+            } else {
+                field.setMarkedText(String(character), selectedRange: NSRange(location: 1, length: 0))
+            }
+        }
+        composing = field.markedTextRange != nil
+        return field.text == wanted ? 1 : 0
+    }
+}
+
 private func smokeRead(
     _ ctx: UnsafeMutableRawPointer?, _ id: UInt32, _ out: UnsafeMutablePointer<CChar>?, _ capacity: Int
 ) -> Int32 {
@@ -208,6 +367,7 @@ private func smokeRead(
         case let label as UILabel: string = label.text
         case let toggle as AXPSwitch: string = toggle.isOn ? "1" : "0"
         case let slider as AXPSlider: string = "\(slider.picked) \(slider.guest.min) \(slider.guest.max)"
+        case let field as AXPField: string = field.text
         default: string = nil
         }
         guard let bytes = string?.utf8CString, bytes.count <= capacity else { return 0 }
@@ -229,8 +389,9 @@ final class Delegate: UIResponder, UIApplicationDelegate {
     static var shared: Delegate!
     var window: UIWindow?
     private var smoke = axp_smoke()
-    private var driver = axp_smoke_driver(ctx: nil, press: smokePress, read_text: smokeRead, ready: smokeReady, pick: smokePick)
+    private var driver = axp_smoke_driver(ctx: nil, press: smokePress, read_text: smokeRead, ready: smokeReady, pick: smokePick, type: smokeType)
     private var timer: Timer?
+    private var keyboardTop = CGFloat.infinity
 
     func application(
         _ application: UIApplication,
@@ -244,6 +405,12 @@ final class Delegate: UIResponder, UIApplicationDelegate {
         window.rootViewController = controller
         window.makeKeyAndVisible()
         self.window = window
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(keyboardMoved(_:)),
+            name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(keyboardHides(_:)),
+            name: UIResponder.keyboardWillHideNotification, object: nil)
 
         var adapter = axp_adapter_v1()
         adapter.struct_size = UInt32(MemoryLayout<axp_adapter_v1>.size)
@@ -273,6 +440,7 @@ final class Delegate: UIResponder, UIApplicationDelegate {
         adapter.create_node = createNode
         adapter.set_text = setText
         adapter.remove_node = removeNode
+        adapter.committed = committed
         adapter.quarantined = quarantined
 
         var created: OpaquePointer?
@@ -315,6 +483,7 @@ final class Delegate: UIResponder, UIApplicationDelegate {
     @objc fileprivate func pressed(_ sender: UIButton) {
         guard let app, let button = sender as? AXPButton,
               button.window != nil else { return }
+        focusedField()?.finish()
         axp_app_press(app, button.token)
     }
 
@@ -323,6 +492,7 @@ final class Delegate: UIResponder, UIApplicationDelegate {
         guard let app, let toggle = sender as? AXPSwitch, toggle.window != nil,
               toggle.isOn != toggle.guestIsOn else { return }
         toggle.setOn(toggle.guestIsOn, animated: false)
+        focusedField()?.finish()
         axp_app_press(app, toggle.token)
     }
 
@@ -330,6 +500,7 @@ final class Delegate: UIResponder, UIApplicationDelegate {
         guard let app, let slider = sender as? AXPSlider, slider.window != nil else { return }
         let picked = slider.picked
         slider.showGuestValue()
+        focusedField()?.finish()
         if picked != slider.guest.value { axp_app_press_slider(app, slider.token, picked) }
     }
 
@@ -337,6 +508,32 @@ final class Delegate: UIResponder, UIApplicationDelegate {
     /// and leaves the thumb where the finger was.
     @objc fileprivate func slideCancelled(_ sender: UISlider) {
         (sender as? AXPSlider)?.showGuestValue()
+    }
+
+    @objc private func keyboardMoved(_ note: Notification) {
+        guard let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
+        keyboardTop = frame.minY
+        keepFieldVisible()
+    }
+    @objc private func keyboardHides(_ note: Notification) {
+        timesKeyboardHid += 1
+        keyboardTop = .infinity
+        keepFieldVisible()
+    }
+
+    /// Moves the whole view up while the keyboard would cover the focused field.
+    fileprivate func keepFieldVisible() {
+        guard let container = rootContainer, let rootTop else { return }
+        container.layoutIfNeeded()
+        let lifted = 24 - rootTop.constant
+        var lift: CGFloat = 0
+        if let field = focusedField() {
+            lift = max(0, field.convert(field.bounds, to: nil).maxY + lifted + 12 - keyboardTop)
+        }
+        if lift != lifted {
+            rootTop.constant = 24 - lift
+            container.layoutIfNeeded()
+        }
     }
 
     private func smokeTick() {
