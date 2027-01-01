@@ -94,3 +94,25 @@ jobs:
             .build/*/smoke.log
             .build/formal-refinement.log
             .build/intent-ingress-audit.log
+  keyboard:
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2, fixed upstream commit
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Verify exact source head
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+      - name: Press a button in the middle of a word, with the Simulator's own Japanese keyboard
+        run: bash tests/real_keyboard/run.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2, fixed upstream commit
+        if: always()
+        with:
+          name: ios-real-keyboard
+          include-hidden-files: true
+          path: |
+            .build/real-keyboard/test.log
+            .build/real-keyboard/smoke.png
