@@ -97,6 +97,7 @@ private func createNode(
             if let token { slider.token = token.pointee }
             slider.isContinuous = false // report once, when the user lets go
             slider.addTarget(Delegate.shared, action: #selector(Delegate.slid(_:)), for: .valueChanged)
+            slider.addTarget(Delegate.shared, action: #selector(Delegate.slideCancelled(_:)), for: .touchCancel)
             slider.widthAnchor.constraint(equalToConstant: 240).isActive = true
             view = slider
         default:
@@ -183,6 +184,11 @@ private func smokePick(_ ctx: UnsafeMutableRawPointer?, _ id: UInt32, _ picked: 
         case 1: slider.accessibilityIncrement()
         case -1: slider.accessibilityDecrement()
         default:
+            // First a drag that iOS interrupts: it goes back and reports nothing.
+            let before = axp_app_pending_events(app)
+            slider.value = Float(picked - slider.guest.min)
+            slider.cancelTracking(with: nil)
+            guard slider.picked == slider.guest.value, axp_app_pending_events(app) == before else { return 0 }
             slider.value = Float(picked - slider.guest.min)
             slider.sendActions(for: .valueChanged)
         }
@@ -325,6 +331,12 @@ final class Delegate: UIResponder, UIApplicationDelegate {
         let picked = slider.picked
         slider.showGuestValue()
         if picked != slider.guest.value { axp_app_press_slider(app, slider.token, picked) }
+    }
+
+    /// A gesture or an alert can interrupt a drag. UISlider then reports nothing
+    /// and leaves the thumb where the finger was.
+    @objc fileprivate func slideCancelled(_ sender: UISlider) {
+        (sender as? AXPSlider)?.showGuestValue()
     }
 
     private func smokeTick() {
