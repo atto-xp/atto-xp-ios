@@ -35,6 +35,10 @@ jobs:
         run: |
           mkdir -p .build && clang -std=c11 -O1 -S -emit-llvm tests/slider_app/guest.c -o .build/slider.ll
           AXP_APP_NAME=slider AXP_GUEST_LL=$PWD/.build/slider.ll AXP_SMOKE_C=$PWD/tests/slider_app/smoke.c AXP_ACTION=smoke AXP_OUT=$PWD/.build/slider bash scripts/build-sim.sh
+      - name: Text field on a real UITextField in the Simulator
+        run: |
+          mkdir -p .build && clang -std=c11 -O1 -S -emit-llvm tests/field_app/guest.c -o .build/field.ll
+          AXP_APP_NAME=field AXP_GUEST_LL=$PWD/.build/field.ll AXP_SMOKE_C=$PWD/tests/field_app/smoke.c AXP_ACTION=smoke AXP_OUT=$PWD/.build/field bash scripts/build-sim.sh
       - name: Execute owner and revision-fenced close negatives on iOS Simulator
         shell: bash
         run: |
