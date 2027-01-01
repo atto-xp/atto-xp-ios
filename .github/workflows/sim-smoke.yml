@@ -25,6 +25,14 @@ jobs:
         run: AXP_APP_NAME=counter AXP_ACTION=smoke AXP_OUT=$PWD/.build/counter bash scripts/build-sim.sh
       - name: Navigation on real UIKit widgets in the Simulator
         run: AXP_APP_NAME=navigation AXP_ACTION=smoke AXP_OUT=$PWD/.build/navigation bash scripts/build-sim.sh
+      - name: Switch on a real UISwitch in the Simulator
+        run: |
+          mkdir -p .build && clang -std=c11 -O1 -S -emit-llvm tests/switch_app/guest.c -o .build/switch.ll
+          AXP_APP_NAME=switch AXP_GUEST_LL=$PWD/.build/switch.ll AXP_SMOKE_C=$PWD/tests/switch_app/smoke.c AXP_ACTION=smoke AXP_OUT=$PWD/.build/switch bash scripts/build-sim.sh
+      - name: Slider on a real UISlider in the Simulator
+        run: |
+          mkdir -p .build && clang -std=c11 -O1 -S -emit-llvm tests/slider_app/guest.c -o .build/slider.ll
+          AXP_APP_NAME=slider AXP_GUEST_LL=$PWD/.build/slider.ll AXP_SMOKE_C=$PWD/tests/slider_app/smoke.c AXP_ACTION=smoke AXP_OUT=$PWD/.build/slider bash scripts/build-sim.sh
       - name: Execute owner and revision-fenced close negatives on iOS Simulator
         shell: bash
         run: |

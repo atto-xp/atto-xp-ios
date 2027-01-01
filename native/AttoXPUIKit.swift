@@ -1,8 +1,54 @@
-// UIKit adapter: AttoXP nodes as real UIStackView, UILabel and UIButton.
+// UIKit adapter: AttoXP nodes as real UIStackView, UILabel, UIButton, UISwitch
+// and UISlider.
 import UIKit
 
 private final class AXPButton: UIButton {
     var token = axp_ui_handle_v1()
+}
+
+/// A tap flips a UISwitch by itself. guestIsOn is what the guest last said, so
+/// the tap can be undone until the guest answers.
+private final class AXPSwitch: UISwitch {
+    var token = axp_ui_handle_v1()
+    private(set) var guestIsOn = false
+
+    func show(_ text: String) -> Bool {
+        guard text == "0" || text == "1" else { return false }
+        guestIsOn = text == "1"
+        setOn(guestIsOn, animated: window != nil)
+        return true
+    }
+}
+
+/// Runs from 0 to max - min, because UISlider holds a Float, which is exact for
+/// AXP_UI_MAX_SLIDER_STEPS but not for every Int64.
+private final class AXPSlider: UISlider {
+    var token = axp_ui_handle_v1()
+    private(set) var guest = axp_wire_slider()
+
+    var picked: Int64 { guest.min + Int64(value.rounded()) }
+
+    func show(_ text: String) -> Bool {
+        var parsed = axp_wire_slider()
+        let bytes = Array(text.utf8)
+        guard axp_wire_parse_slider(bytes, bytes.count, &parsed) != 0 else { return false }
+        guest = parsed
+        maximumValue = Float(parsed.max - parsed.min)
+        // Leave the thumb under the finger; letting go puts it back.
+        if !isTracking { showGuestValue() }
+        return true
+    }
+
+    func showGuestValue() { value = Float(guest.value - guest.min) }
+
+    // UISlider moves by a share of its range, which rounds to nothing on a short
+    // slider and skips values on a long one. VoiceOver moves by one here.
+    override func accessibilityIncrement() { step(1) }
+    override func accessibilityDecrement() { step(-1) }
+    private func step(_ delta: Float) {
+        value += delta // UISlider keeps it in range
+        sendActions(for: .valueChanged)
+    }
 }
 
 private var app: OpaquePointer?
@@ -39,6 +85,21 @@ private func createNode(
             if let token { button.token = token.pointee }
             button.addTarget(Delegate.shared, action: #selector(Delegate.pressed(_:)), for: .touchUpInside)
             view = button
+        case AXP_NODE_SWITCH.rawValue:
+            let toggle = AXPSwitch()
+            guard toggle.show(string) else { return AXP_UI_BAD_ARGUMENT }
+            if let token { toggle.token = token.pointee }
+            toggle.addTarget(Delegate.shared, action: #selector(Delegate.toggled(_:)), for: .valueChanged)
+            view = toggle
+        case AXP_NODE_SLIDER.rawValue:
+            let slider = AXPSlider()
+            guard slider.show(string) else { return AXP_UI_BAD_ARGUMENT }
+            if let token { slider.token = token.pointee }
+            slider.isContinuous = false // report once, when the user lets go
+            slider.addTarget(Delegate.shared, action: #selector(Delegate.slid(_:)), for: .valueChanged)
+            slider.addTarget(Delegate.shared, action: #selector(Delegate.slideCancelled(_:)), for: .touchCancel)
+            slider.widthAnchor.constraint(equalToConstant: 240).isActive = true
+            view = slider
         default:
             return AXP_UI_UNSUPPORTED
         }
@@ -73,6 +134,8 @@ private func setText(
         switch views[Int(id)] {
         case let button as UIButton: button.setTitle(string, for: .normal)
         case let label as UILabel: label.text = string
+        case let toggle as AXPSwitch: return toggle.show(string) ? AXP_UI_OK : AXP_UI_BAD_ARGUMENT
+        case let slider as AXPSlider: return slider.show(string) ? AXP_UI_OK : AXP_UI_BAD_ARGUMENT
         default: return AXP_UI_UNSUPPORTED
         }
         return AXP_UI_OK
@@ -100,8 +163,35 @@ private func quarantined(_ ctx: UnsafeMutableRawPointer?, _ why: axp_ui_result) 
 
 private func smokePress(_ ctx: UnsafeMutableRawPointer?, _ id: UInt32) -> Int32 {
     MainActor.assumeIsolated {
-        guard id <= AXP_UI_MAX_NODES, let button = views[Int(id)] as? AXPButton, button.window != nil else { return 0 }
-        button.sendActions(for: .touchUpInside)
+        guard id <= AXP_UI_MAX_NODES, let view = views[Int(id)], view.window != nil else { return 0 }
+        switch view {
+        case let button as AXPButton: button.sendActions(for: .touchUpInside)
+        case let toggle as AXPSwitch:
+            // What a tap ends in: the switch has already moved.
+            toggle.setOn(!toggle.isOn, animated: false)
+            toggle.sendActions(for: .valueChanged)
+        default: return 0
+        }
+        return 1
+    }
+}
+
+/// One step up or down is VoiceOver's action; anything else ends like a drag.
+private func smokePick(_ ctx: UnsafeMutableRawPointer?, _ id: UInt32, _ picked: Int64) -> Int32 {
+    MainActor.assumeIsolated {
+        guard id <= AXP_UI_MAX_NODES, let slider = views[Int(id)] as? AXPSlider, slider.window != nil else { return 0 }
+        switch picked - slider.guest.value {
+        case 1: slider.accessibilityIncrement()
+        case -1: slider.accessibilityDecrement()
+        default:
+            // First a drag that iOS interrupts: it goes back and reports nothing.
+            let before = axp_app_pending_events(app)
+            slider.value = Float(picked - slider.guest.min)
+            slider.cancelTracking(with: nil)
+            guard slider.picked == slider.guest.value, axp_app_pending_events(app) == before else { return 0 }
+            slider.value = Float(picked - slider.guest.min)
+            slider.sendActions(for: .valueChanged)
+        }
         return 1
     }
 }
@@ -116,6 +206,8 @@ private func smokeRead(
         switch views[Int(id)] {
         case let button as UIButton: string = button.title(for: .normal)
         case let label as UILabel: string = label.text
+        case let toggle as AXPSwitch: string = toggle.isOn ? "1" : "0"
+        case let slider as AXPSlider: string = "\(slider.picked) \(slider.guest.min) \(slider.guest.max)"
         default: string = nil
         }
         guard let bytes = string?.utf8CString, bytes.count <= capacity else { return 0 }
@@ -137,7 +229,7 @@ final class Delegate: UIResponder, UIApplicationDelegate {
     static var shared: Delegate!
     var window: UIWindow?
     private var smoke = axp_smoke()
-    private var driver = axp_smoke_driver(ctx: nil, press: smokePress, read_text: smokeRead, ready: smokeReady)
+    private var driver = axp_smoke_driver(ctx: nil, press: smokePress, read_text: smokeRead, ready: smokeReady, pick: smokePick)
     private var timer: Timer?
 
     func application(
@@ -224,6 +316,27 @@ final class Delegate: UIResponder, UIApplicationDelegate {
         guard let app, let button = sender as? AXPButton,
               button.window != nil else { return }
         axp_app_press(app, button.token)
+    }
+
+    // The guest decides whether the switch or slider moves, so put it back first.
+    @objc fileprivate func toggled(_ sender: UISwitch) {
+        guard let app, let toggle = sender as? AXPSwitch, toggle.window != nil,
+              toggle.isOn != toggle.guestIsOn else { return }
+        toggle.setOn(toggle.guestIsOn, animated: false)
+        axp_app_press(app, toggle.token)
+    }
+
+    @objc fileprivate func slid(_ sender: UISlider) {
+        guard let app, let slider = sender as? AXPSlider, slider.window != nil else { return }
+        let picked = slider.picked
+        slider.showGuestValue()
+        if picked != slider.guest.value { axp_app_press_slider(app, slider.token, picked) }
+    }
+
+    /// A gesture or an alert can interrupt a drag. UISlider then reports nothing
+    /// and leaves the thumb where the finger was.
+    @objc fileprivate func slideCancelled(_ sender: UISlider) {
+        (sender as? AXPSlider)?.showGuestValue()
     }
 
     private func smokeTick() {
