@@ -19,6 +19,10 @@ define module ios_lifecycle as
       may_submit_ui(1,true,true,true) &&
       !may_submit_ui(2,true,true,true) &&
       !may_submit_ui(1,false,true,true) &&
-      !may_finish_callback(3,true);
+      !may_finish_callback(3,true) &&
+      !may_submit_ui(1,true,false,true) &&
+      !may_submit_ui(1,true,true,false) &&
+      may_finish_callback(1,true) &&
+      !may_finish_callback(1,false);
   }
 end
