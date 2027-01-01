@@ -35,6 +35,10 @@ jobs:
         run: AXP_APP_NAME=field AXP_ACTION=smoke AXP_OUT=$PWD/.build/field bash scripts/build-sim.sh
       - name: Greeting, a text field written in Atto, on real UIKit widgets in the Simulator
         run: AXP_APP_NAME=greeting AXP_ACTION=smoke AXP_OUT=$PWD/.build/greeting bash scripts/build-sim.sh
+      - name: End a word that makes the text too long
+        run: |
+          mkdir -p .build && clang -std=c11 -O1 -S -emit-llvm tests/press_app/guest.c -o .build/press.ll
+          AXP_APP_NAME=long-word AXP_GUEST_LL=$PWD/.build/press.ll AXP_SMOKE_C=$PWD/tests/press_app/long_word_smoke.c AXP_ACTION=smoke AXP_OUT=$PWD/.build/long-word bash scripts/build-sim.sh
       - name: Execute owner and revision-fenced close negatives on iOS Simulator
         shell: bash
         run: |

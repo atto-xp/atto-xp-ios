@@ -328,6 +328,7 @@ private var timesKeyboardHid = 0
 /// Goes on typing like a user, without touching the focus or the cursor. Text that
 /// isn't ASCII goes in the way an input method does it, and stays unfinished until
 /// the next call, so a field that was rebuilt in between must still be composing.
+/// Typing what is already there only ends the word, as a tap elsewhere in the field does.
 private func smokeType(_ ctx: UnsafeMutableRawPointer?, _ id: UInt32, _ text: UnsafePointer<CChar>?) -> Int32 {
     MainActor.assumeIsolated {
         guard id <= AXP_UI_MAX_NODES, let text, let field = views[Int(id)] as? AXPField, field.window != nil else { return 0 }
@@ -340,7 +341,12 @@ private func smokeType(_ ctx: UnsafeMutableRawPointer?, _ id: UInt32, _ text: Un
         }
         guard field.isFirstResponder, timesKeyboardHid == 0,
               composing == (field.markedTextRange != nil) else { return 0 }
+        let onlyEndsWord = composing && field.text == wanted
         field.unmarkText()
+        if onlyEndsWord {
+            composing = false
+            return field.markedTextRange == nil ? 1 : 0
+        }
         for _ in 0..<300 where !wanted.hasPrefix(field.text ?? "") { field.deleteBackward() }
         for character in wanted.dropFirst((field.text ?? "").count) {
             field.unmarkText()
