@@ -2,6 +2,10 @@
 # Builds a real .app for the iOS Simulator; AXP_ACTION=smoke also installs it and
 # drives the real widgets. Needs full Xcode. `axp` sets these; the defaults build
 # a vendored example.
+#
+# An app that is an Atto process comes as a libatto-app.a for the Simulator, which
+# scripts/build-atto-app.sh makes: name it in AXP_ATTO_APP, and the folder of
+# AttoAppHostV1.h in AXP_ATTO_INCLUDE.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd -P)"
 vendor="$root/vendor/attoxp"
@@ -9,6 +13,7 @@ app="${AXP_APP_NAME:-counter}"
 guest="${AXP_GUEST_LL:-$vendor/atto-xp-examples/guest/$app.ll}"
 smoke_c="${AXP_SMOKE_C:-$vendor/atto-xp-examples/apps/$app/smoke.c}"
 action="${AXP_ACTION:-build}"
+atto_app="${AXP_ATTO_APP:-}"
 # Strict consumer mode refuses implicit vendored IR and verifies exact bytes.
 bash "$root/scripts/verify-pinned-guest.sh"
 out="${AXP_OUT:-$root/.build/ios-sim/$app}"
@@ -18,27 +23,41 @@ sdk="$(xcrun --sdk iphonesimulator --show-sdk-path)"
 target="$(uname -m)-apple-ios16.0-simulator"
 clang_cmd=(xcrun --sdk iphonesimulator clang -target "$target" -isysroot "$sdk" -O2 -g)
 inc=("-I$vendor/atto-xp-abi/include" "-I$vendor/atto-xp-runtime/include")
+sources=(
+  "$vendor/atto-xp-abi/native/attoxp_wire.c"
+  "$vendor/atto-xp-runtime/native/attoxp_app.c"
+  "$vendor/atto-xp-runtime/native/attoxp_handle_table.c"
+  "$vendor/atto-xp-runtime/native/attoxp_smoke.c"
+  "$smoke_c"
+)
+swift_flags=()
+if [ -n "$atto_app" ]; then
+  inc+=("-I${AXP_ATTO_INCLUDE:?names the folder of AttoAppHostV1.h}")
+  for name in process screen_smoke atto_app; do sources+=("$vendor/atto-xp-runtime/native/attoxp_$name.c"); done
+  swift_flags=(-D AXP_APP_PROCESS -Xcc -DAXP_APP_PROCESS "$root/native/AttoXPProcess.swift" -lc++)
+else
+  sources+=("$vendor/atto-xp-abi/native/attoxp_guest_glue.c")
+fi
 objects=()
-for source in \
-  "$vendor/atto-xp-abi/native/attoxp_wire.c" \
-  "$vendor/atto-xp-abi/native/attoxp_guest_glue.c" \
-  "$vendor/atto-xp-runtime/native/attoxp_app.c" \
-  "$vendor/atto-xp-runtime/native/attoxp_handle_table.c" \
-  "$vendor/atto-xp-runtime/native/attoxp_smoke.c" \
-  "$smoke_c"; do
+for source in "${sources[@]}"; do
   object="$out/$(basename "$source").o"
   "${clang_cmd[@]}" -std=c11 -Wall -Wextra -Werror "${inc[@]}" -c "$source" -o "$object"
   objects+=("$object")
 done
-"${clang_cmd[@]}" -Wno-override-module -x ir "$guest" -c -o "$out/guest.o"
-objects+=("$out/guest.o")
+if [ -n "$atto_app" ]; then
+  objects+=("$atto_app")
+else
+  "${clang_cmd[@]}" -Wno-override-module -x ir "$guest" -c -o "$out/guest.o"
+  objects+=("$out/guest.o")
+fi
 
 bundle="$out/$app.app"
 mkdir -p "$bundle"
 xcrun --sdk iphonesimulator swiftc -parse-as-library -O -swift-version 5 \
   -target "$target" -sdk "$sdk" -import-objc-header "$root/native/AttoXPBridge.h" \
   -Xcc "-I$vendor/atto-xp-abi/include" -Xcc "-I$vendor/atto-xp-runtime/include" \
-  "$root/native/AXPDrainFence.swift" "$root/native/AttoXPUIKit.swift" \
+  "$root/native/AXPDrainFence.swift" "$root/native/AttoXPUIKit.swift" "$root/native/AttoXPScreen.swift" \
+  ${swift_flags[@]+"${swift_flags[@]}"} \
   "${objects[@]}" -o "$bundle/$app"
 sed "s/__APP__/$app/g" "$root/app/Info.plist" > "$bundle/Info.plist"
 codesign --force --sign - "$bundle"
@@ -55,7 +74,10 @@ case "$action" in
   run) xcrun simctl launch "$device" "org.attoxp.$app" ;;
   smoke)
     log="$out/smoke.log"
-    SIMCTL_CHILD_AXP_SMOKE=1 xcrun simctl launch --terminate-running-process --console-pty "$device" "org.attoxp.$app" > "$log" 2>&1 &
+    # The app's smoke.c may have more tests: 2 and so on. AXP_SCREENSHOT names a folder for a
+    # picture after each step, from an app that is an Atto process.
+    if [ -n "${AXP_SCREENSHOT:-}" ]; then export SIMCTL_CHILD_AXP_SCREENSHOT="$AXP_SCREENSHOT"; fi
+    SIMCTL_CHILD_AXP_SMOKE="${AXP_SMOKE:-1}" xcrun simctl launch --terminate-running-process --console-pty "$device" "org.attoxp.$app" > "$log" 2>&1 &
     launch=$!
     # A first launch on a cold simulator can take minutes. Giving up early would capture
     # the home screen, and could fail a healthy run once the result arrived too late.
