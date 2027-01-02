@@ -53,7 +53,7 @@ private final class AXPSlider: UISlider {
 
 /// One line of text. The user's typing stays as it is; only a new revision from
 /// the guest replaces it.
-private final class AXPField: UITextField, UITextFieldDelegate {
+final class AXPField: UITextField, UITextFieldDelegate {
     var token = axp_ui_handle_v1()
     let field: Int64 // names the field, also when its node is rebuilt
     private var revision: Int64 = -1
@@ -90,7 +90,7 @@ private final class AXPField: UITextField, UITextFieldDelegate {
     /// Sends the whole text. While an input method is composing, text the runtime
     /// refuses waits until the word is finished.
     @objc func report() {
-        guard let app else { return }
+        guard let app = AXPScreen.around(self)?.app else { return }
         if markedTextRange == nil { tidy() }
         let bytes = Array((text ?? "").utf8CString)
         unsent = axp_app_edit(app, token, revision, bytes, bytes.count - 1) == AXP_UI_QUOTA
@@ -131,34 +131,33 @@ private final class AXPField: UITextField, UITextFieldDelegate {
             return false
         }
         report()
-        if let app { axp_app_press(app, token) }
+        if let app = AXPScreen.around(self)?.app { axp_app_press(app, token) }
         resignFirstResponder()
         return false
     }
 }
 
-private var app: OpaquePointer?
-private var views = [UIView?](repeating: nil, count: Int(AXP_UI_MAX_NODES) + 1)
-private var rootContainer: UIView?
-private var rootTop: NSLayoutConstraint?
-/// A removed field that the user is typing in. If the same commit creates it again,
-/// this view is used again: a new one would lose the cursor, the keyboard and any
-/// word the input method has not finished.
-private var parked: AXPField?
-
-private func focusedField() -> AXPField? {
-    for case let field as AXPField in views where field.isFirstResponder { return field }
-    return nil
+#if !AXP_APP_PROCESS
+private let onlyScreen = AXPScreen(name: "", title: nil)
+#endif
+/// The screen that an adapter call is about.
+private func screenOf(_ ctx: UnsafeMutableRawPointer?) -> AXPScreen {
+#if AXP_APP_PROCESS
+    Unmanaged<AXPScreen>.fromOpaque(ctx!).takeUnretainedValue()
+#else
+    onlyScreen
+#endif
 }
 
-private func createNode(
+func createNode(
     _ ctx: UnsafeMutableRawPointer?, _ id: UInt32, _ kind: UInt32, _ parent: UInt32,
     _ text: UnsafePointer<CChar>?, _ token: UnsafePointer<axp_ui_handle_v1>?
 ) -> axp_ui_result {
     MainActor.assumeIsolated {
+        let screen = screenOf(ctx)
         // Do not rely solely on the C wire validator for Swift array safety.
         guard id > 0, id <= AXP_UI_MAX_NODES,
-              parent <= AXP_UI_MAX_NODES, views[Int(id)] == nil else {
+              parent <= AXP_UI_MAX_NODES, screen.nodes[Int(id)] == nil else {
             return AXP_UI_UNSUPPORTED
         }
         let string = text.map { String(cString: $0) } ?? ""
@@ -197,10 +196,10 @@ private func createNode(
             slider.widthAnchor.constraint(equalToConstant: 240).isActive = true
             view = slider
         case AXP_NODE_FIELD.rawValue:
-            guard let app, let token else { return AXP_UI_BAD_ARGUMENT }
+            guard let app = screen.app, let token else { return AXP_UI_BAD_ARGUMENT }
             let number = axp_app_field(app, token.pointee)
-            let field = parked?.field == number ? parked! : AXPField(field: number)
-            if field === parked { parked = nil }
+            let field = screen.parked?.field == number ? screen.parked! : AXPField(field: number)
+            if field === screen.parked { screen.parked = nil }
             field.token = token.pointee
             guard field.show(string) else { return AXP_UI_BAD_ARGUMENT }
             view = field
@@ -210,34 +209,24 @@ private func createNode(
         // Do not publish a node slot until UIKit attachment succeeds. An
         // invalid parent must not leave a ghost node in the adapter table.
         if parent == 0 {
-            guard let container = rootContainer else { return AXP_UI_UNSUPPORTED }
-            view.translatesAutoresizingMaskIntoConstraints = false
-            container.addSubview(view)
-            let guide = container.safeAreaLayoutGuide
-            let top = view.topAnchor.constraint(equalTo: guide.topAnchor, constant: 24)
-            rootTop = top
-            NSLayoutConstraint.activate([
-                top,
-                view.leadingAnchor.constraint(equalTo: guide.leadingAnchor, constant: 24),
-                view.trailingAnchor.constraint(lessThanOrEqualTo: guide.trailingAnchor, constant: -24),
-            ])
-        } else if let stack = views[Int(parent)] as? UIStackView {
+            screen.showRoot(view)
+        } else if let stack = screen.nodes[Int(parent)] as? UIStackView {
             stack.addArrangedSubview(view)
         } else {
             return AXP_UI_UNSUPPORTED
         }
-        views[Int(id)] = view
+        screen.nodes[Int(id)] = view
         return AXP_UI_OK
     }
 }
 
-private func setText(
+func setText(
     _ ctx: UnsafeMutableRawPointer?, _ id: UInt32, _ text: UnsafePointer<CChar>?
 ) -> axp_ui_result {
     MainActor.assumeIsolated {
         guard id > 0, id <= AXP_UI_MAX_NODES else { return AXP_UI_UNSUPPORTED }
         let string = text.map { String(cString: $0) } ?? ""
-        switch views[Int(id)] {
+        switch screenOf(ctx).nodes[Int(id)] {
         case let button as UIButton: button.setTitle(string, for: .normal)
         case let label as UILabel: label.text = string
         case let toggle as AXPSwitch: return toggle.show(string) ? AXP_UI_OK : AXP_UI_BAD_ARGUMENT
@@ -249,45 +238,47 @@ private func setText(
     }
 }
 
-private func removeNode(_ ctx: UnsafeMutableRawPointer?, _ id: UInt32) -> axp_ui_result {
+func removeNode(_ ctx: UnsafeMutableRawPointer?, _ id: UInt32) -> axp_ui_result {
     MainActor.assumeIsolated {
         guard id > 0, id <= AXP_UI_MAX_NODES else { return AXP_UI_UNSUPPORTED }
-        if let field = views[Int(id)] as? AXPField, field.isFirstResponder, let container = rootContainer {
+        let screen = screenOf(ctx)
+        if let field = screen.nodes[Int(id)] as? AXPField, field.isFirstResponder {
             // Moving it inside the window keeps it focused, also if its parent goes.
-            container.addSubview(field)
-            parked = field
+            screen.view.addSubview(field)
+            screen.parked = field
         } else {
-            views[Int(id)]?.removeFromSuperview()
+            screen.nodes[Int(id)]?.removeFromSuperview()
         }
-        views[Int(id)] = nil
+        screen.nodes[Int(id)] = nil
         return AXP_UI_OK
     }
 }
 
-private func committed(_ ctx: UnsafeMutableRawPointer?, _ revision: UInt64) {
+func committed(_ ctx: UnsafeMutableRawPointer?, _ revision: UInt64) {
     MainActor.assumeIsolated {
-        parked?.removeFromSuperview()
-        parked = nil
-        for case let field as AXPField in views { field.reportAgain() }
-        Delegate.shared.keepFieldVisible()
+        let screen = screenOf(ctx)
+        screen.parked?.removeFromSuperview()
+        screen.parked = nil
+        for case let field as AXPField in screen.nodes { field.reportAgain() }
+        screen.keepFieldVisible(keyboardTop: Delegate.shared.keyboardTop, evenIfUnmoved: false)
     }
 }
 
-private func quarantined(_ ctx: UnsafeMutableRawPointer?, _ why: axp_ui_result) {
+func quarantined(_ ctx: UnsafeMutableRawPointer?, _ why: axp_ui_result) {
     MainActor.assumeIsolated {
-        guard let container = rootContainer else { return }
-        parked?.removeFromSuperview()
-        parked = nil
+        let screen = screenOf(ctx)
+        screen.parked?.removeFromSuperview()
+        screen.parked = nil
         let label = UILabel()
         label.text = "This app stopped (error \(why.rawValue))."
         label.frame = CGRect(x: 24, y: 80, width: 320, height: 24)
-        container.addSubview(label)
+        screen.view.addSubview(label)
     }
 }
 
-private func smokePress(_ ctx: UnsafeMutableRawPointer?, _ id: UInt32) -> Int32 {
+func smokePress(_ ctx: UnsafeMutableRawPointer?, _ id: UInt32) -> Int32 {
     MainActor.assumeIsolated {
-        guard id <= AXP_UI_MAX_NODES, let view = views[Int(id)], view.window != nil else { return 0 }
+        guard let view = screenOf(ctx).node(id), view.window != nil else { return 0 }
         switch view {
         case let button as AXPButton: button.sendActions(for: .touchUpInside)
         case let toggle as AXPSwitch:
@@ -302,9 +293,10 @@ private func smokePress(_ ctx: UnsafeMutableRawPointer?, _ id: UInt32) -> Int32 
 }
 
 /// One step up or down is VoiceOver's action; anything else ends like a drag.
-private func smokePick(_ ctx: UnsafeMutableRawPointer?, _ id: UInt32, _ picked: Int64) -> Int32 {
+func smokePick(_ ctx: UnsafeMutableRawPointer?, _ id: UInt32, _ picked: Int64) -> Int32 {
     MainActor.assumeIsolated {
-        guard id <= AXP_UI_MAX_NODES, let slider = views[Int(id)] as? AXPSlider, slider.window != nil else { return 0 }
+        guard let slider = screenOf(ctx).node(id) as? AXPSlider, slider.window != nil else { return 0 }
+        let app = screenOf(ctx).app
         switch picked - slider.guest.value {
         case 1: slider.accessibilityIncrement()
         case -1: slider.accessibilityDecrement()
@@ -321,7 +313,8 @@ private func smokePick(_ ctx: UnsafeMutableRawPointer?, _ id: UInt32, _ picked: 
     }
 }
 
-private var typingIn: Int64 = 0
+/// 0 when a screen came or went, which may have taken the focus.
+var smokeTypingIn: Int64 = 0
 private var composing = false
 private var timesKeyboardHid = 0
 
@@ -329,13 +322,13 @@ private var timesKeyboardHid = 0
 /// isn't ASCII goes in the way an input method does it, and stays unfinished until
 /// the next call, so a field that was rebuilt in between must still be composing.
 /// Typing what is already there only ends the word, as a tap elsewhere in the field does.
-private func smokeType(_ ctx: UnsafeMutableRawPointer?, _ id: UInt32, _ text: UnsafePointer<CChar>?) -> Int32 {
+func smokeType(_ ctx: UnsafeMutableRawPointer?, _ id: UInt32, _ text: UnsafePointer<CChar>?) -> Int32 {
     MainActor.assumeIsolated {
-        guard id <= AXP_UI_MAX_NODES, let text, let field = views[Int(id)] as? AXPField, field.window != nil else { return 0 }
+        guard let text, let field = screenOf(ctx).node(id) as? AXPField, field.window != nil else { return 0 }
         let wanted = String(cString: text)
-        if typingIn != field.field || field.text == "" {
+        if smokeTypingIn != field.field || field.text == "" {
             guard field.becomeFirstResponder() else { return 0 }
-            typingIn = field.field
+            smokeTypingIn = field.field
             composing = false
             timesKeyboardHid = 0
         }
@@ -361,14 +354,14 @@ private func smokeType(_ ctx: UnsafeMutableRawPointer?, _ id: UInt32, _ text: Un
     }
 }
 
-private func smokeRead(
+func smokeRead(
     _ ctx: UnsafeMutableRawPointer?, _ id: UInt32, _ out: UnsafeMutablePointer<CChar>?, _ capacity: Int
 ) -> Int32 {
     MainActor.assumeIsolated {
-        guard id <= AXP_UI_MAX_NODES, let out else { return 0 }
-        guard views[Int(id)]?.window != nil else { return 0 }
+        // A screen under another one is in no window, and goes on changing.
+        guard let out, let view = screenOf(ctx).node(id), AXPScreen.around(view) != nil else { return 0 }
         let string: String?
-        switch views[Int(id)] {
+        switch view {
         case let button as UIButton: string = button.title(for: .normal)
         case let label as UILabel: string = label.text
         case let toggle as AXPSwitch: string = toggle.isOn ? "1" : "0"
@@ -382,11 +375,15 @@ private func smokeRead(
     }
 }
 
-private func smokeReady(_ ctx: UnsafeMutableRawPointer?) -> Int32 {
+func smokeReady(_ ctx: UnsafeMutableRawPointer?) -> Int32 {
     MainActor.assumeIsolated {
         guard UIApplication.shared.applicationState == .active,
-              let window = rootContainer?.window, window.isKeyWindow else { return 0 }
+              let window = Delegate.shared.window, window.isKeyWindow else { return 0 }
+#if AXP_APP_PROCESS
+        return AXPProcessHost.shared.settled ? 1 : 0
+#else
         return 1
+#endif
     }
 }
 
@@ -394,21 +391,24 @@ private func smokeReady(_ ctx: UnsafeMutableRawPointer?) -> Int32 {
 final class Delegate: UIResponder, UIApplicationDelegate {
     static var shared: Delegate!
     var window: UIWindow?
+    private(set) var keyboardTop = CGFloat.infinity
+#if !AXP_APP_PROCESS
     private var smoke = axp_smoke()
     private var driver = axp_smoke_driver(ctx: nil, press: smokePress, read_text: smokeRead, ready: smokeReady, pick: smokePick, type: smokeType)
     private var timer: Timer?
-    private var keyboardTop = CGFloat.infinity
+#endif
 
     func application(
         _ application: UIApplication,
         didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
         Delegate.shared = self
-        let controller = UIViewController()
-        controller.view.backgroundColor = .systemBackground
-        rootContainer = controller.view
         let window = UIWindow(frame: UIScreen.main.bounds)
-        window.rootViewController = controller
+#if AXP_APP_PROCESS
+        window.rootViewController = AXPProcessHost.shared.navigation
+#else
+        window.rootViewController = onlyScreen.controller
+#endif
         window.makeKeyAndVisible()
         self.window = window
         NotificationCenter.default.addObserver(
@@ -417,7 +417,16 @@ final class Delegate: UIResponder, UIApplicationDelegate {
         NotificationCenter.default.addObserver(
             self, selector: #selector(keyboardHides(_:)),
             name: UIResponder.keyboardWillHideNotification, object: nil)
+#if AXP_APP_PROCESS
+        AXPProcessHost.shared.start()
+#else
+        startGuest()
+#endif
+        return true
+    }
 
+#if !AXP_APP_PROCESS
+    private func startGuest() {
         var adapter = axp_adapter_v1()
         adapter.struct_size = UInt32(MemoryLayout<axp_adapter_v1>.size)
         // Allocate an origin before registering native C callbacks. This
@@ -457,12 +466,12 @@ final class Delegate: UIResponder, UIApplicationDelegate {
             if let created, let callbackOrigin,
                AXPDrainFence.shared.bind(address: UInt(bitPattern: created),
                                         origin: callbackOrigin) {
-                app = created
+                onlyScreen.app = created
                 status = axp_app_start(created)
                 if status != AXP_UI_OK {
                     // Even a failed guest start may already have posted a drain.
                     // Revoke first, then close and reclaim on the UI thread.
-                    app = nil
+                    onlyScreen.app = nil
                     _ = AXPDrainFence.shared.revoke(address: UInt(bitPattern: created))
                     _ = axp_app_close(created)
                     axp_app_destroy(created)
@@ -483,30 +492,31 @@ final class Delegate: UIResponder, UIApplicationDelegate {
                 MainActor.assumeIsolated { self?.smokeTick() }
             }
         }
-        return true
     }
+#endif
 
     @objc fileprivate func pressed(_ sender: UIButton) {
-        guard let app, let button = sender as? AXPButton,
-              button.window != nil else { return }
-        focusedField()?.finish()
+        guard let button = sender as? AXPButton, button.window != nil,
+              let screen = AXPScreen.around(button), let app = screen.app else { return }
+        screen.focusedField?.finish()
         axp_app_press(app, button.token)
     }
 
     // The guest decides whether the switch or slider moves, so put it back first.
     @objc fileprivate func toggled(_ sender: UISwitch) {
-        guard let app, let toggle = sender as? AXPSwitch, toggle.window != nil,
-              toggle.isOn != toggle.guestIsOn else { return }
+        guard let toggle = sender as? AXPSwitch, toggle.window != nil,
+              let screen = AXPScreen.around(toggle), let app = screen.app, toggle.isOn != toggle.guestIsOn else { return }
         toggle.setOn(toggle.guestIsOn, animated: false)
-        focusedField()?.finish()
+        screen.focusedField?.finish()
         axp_app_press(app, toggle.token)
     }
 
     @objc fileprivate func slid(_ sender: UISlider) {
-        guard let app, let slider = sender as? AXPSlider, slider.window != nil else { return }
+        guard let slider = sender as? AXPSlider, slider.window != nil,
+              let screen = AXPScreen.around(slider), let app = screen.app else { return }
         let picked = slider.picked
         slider.showGuestValue()
-        focusedField()?.finish()
+        screen.focusedField?.finish()
         if picked != slider.guest.value { axp_app_press_slider(app, slider.token, picked) }
     }
 
@@ -527,48 +537,45 @@ final class Delegate: UIResponder, UIApplicationDelegate {
         keepFieldVisible()
     }
 
-    /// Moves the whole view up while the keyboard would cover the focused field.
-    fileprivate func keepFieldVisible() {
-        guard let container = rootContainer, let rootTop else { return }
-        container.layoutIfNeeded()
-        let lifted = 24 - rootTop.constant
-        var lift: CGFloat = 0
-        if let field = focusedField() {
-            lift = max(0, field.convert(field.bounds, to: nil).maxY + lifted + 12 - keyboardTop)
-        }
-        if lift != lifted {
-            rootTop.constant = 24 - lift
-            container.layoutIfNeeded()
-        }
+    private func keepFieldVisible() {
+#if AXP_APP_PROCESS
+        let screen = AXPProcessHost.shared.top
+#else
+        let screen: AXPScreen? = onlyScreen
+#endif
+        screen?.keepFieldVisible(keyboardTop: keyboardTop, evenIfUnmoved: true)
     }
 
+#if !AXP_APP_PROCESS
     private func smokeTick() {
-        let status = axp_smoke_tick(&smoke, app, &driver)
+        let status = axp_smoke_tick(&smoke, onlyScreen.app, &driver)
         if status == AXP_SMOKE_RUNNING { return }
         timer?.invalidate()
         let capacity = 512
         var line = [CChar](repeating: 0, count: capacity)
-        axp_smoke_report(&smoke, app, "ios-sim", &line, capacity)
+        axp_smoke_report(&smoke, onlyScreen.app, "ios-sim", &line, capacity)
         print(String(cString: line))
         fflush(stdout)
         // Leaves the final screen up long enough for `simctl io screenshot`.
         let code: Int32 = status == AXP_SMOKE_PASS ? 0 : 1
         DispatchQueue.main.asyncAfter(deadline: .now() + 8) { exit(code) }
     }
+#endif
 
     func applicationWillTerminate(_ application: UIApplication) {
+#if AXP_APP_PROCESS
+        AXPProcessHost.shared.end(quitting: true)
+#else
         timer?.invalidate()
         timer = nil
-        guard let current = app else { return }
-        app = nil
+        guard let current = onlyScreen.app else { return }
+        onlyScreen.app = nil
         // Must precede close/destroy so already-queued callbacks never
         // dereference a freed C app or a reused allocation.
         _ = AXPDrainFence.shared.revoke(address: UInt(bitPattern: current))
         _ = axp_app_close(current)
-        for index in views.indices {
-            views[index]?.removeFromSuperview()
-            views[index] = nil
-        }
+        onlyScreen.clear()
         axp_app_destroy(current)
+#endif
     }
 }
