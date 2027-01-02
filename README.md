@@ -4,6 +4,20 @@ Swift/UIKit native adapter for compiled AttoLang guest code.
 
 **Status:** `native/AttoXPUIKit.swift` runs any `.atto` guest on real UIKit widgets in the iOS Simulator, built with `scripts/build-sim.sh`. Device signing is not implemented. `AttoXPCounterViewController` is the older hand-written counter slice.
 
+## An app that is an Atto process
+
+An app can be a whole Atto process with several actors and several screens. Each screen it
+opens covers the others, and Back or a swipe closes it. `apps/todo` in atto-xp-examples is one:
+
+```sh
+bash scripts/build-atto-app.sh vendor/attoxp/atto-xp-examples/guest/todo.ll /path/to/atto-source.llvm .build/todo-process
+AXP_ATTO_APP=$PWD/.build/todo-process/libatto-app.a \
+AXP_ATTO_INCLUDE=/path/to/atto-source.llvm/src/main/cpp/oreslang/runtime \
+AXP_APP_NAME=todo AXP_ACTION=run bash scripts/build-sim.sh
+```
+
+The app may keep files in `Library/Application Support` of its container. iOS can end it at
+any time without telling it, so it should save after each change.
 
 ## Scope
 
