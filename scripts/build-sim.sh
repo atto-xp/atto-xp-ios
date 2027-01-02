@@ -55,17 +55,35 @@ case "$action" in
   run) xcrun simctl launch "$device" "org.attoxp.$app" ;;
   smoke)
     log="$out/smoke.log"
-    SIMCTL_CHILD_AXP_SMOKE=1 xcrun simctl launch --terminate-running-process --console-pty "$device" "org.attoxp.$app" > "$log" 2>&1 &
-    launch=$!
+    start() {
+      SIMCTL_CHILD_AXP_SMOKE=1 xcrun simctl launch --terminate-running-process --console-pty "$device" "org.attoxp.$app" > "$log" 2>&1 &
+      launch=$!
+    }
+    start
+    refused=0
     # A first launch on a cold simulator can take minutes. Giving up early would capture
     # the home screen, and could fail a healthy run once the result arrived too late.
     seen=""
     for _ in $(seq 1 1500); do
+      # simctl launch ends when the app does. Look before reading the log, so that nothing
+      # the app wrote last is missed.
+      ended=""
+      kill -0 "$launch" 2>/dev/null || ended=1
       if grep -q 'AXP_SMOKE' "$log"; then seen=1; break; fi
+      if [ -n "$ended" ]; then
+        # The Simulator can refuse an app it has only just installed. The app never ran then,
+        # so this tries again. An app that ran and ended without a result isn't retried.
+        if [ "$refused" -ge 5 ] || ! grep -q 'is unknown to FrontBoard' "$log"; then break; fi
+        refused=$((refused + 1))
+        echo "the Simulator doesn't know the app yet, try $refused of 5" >&2
+        sleep 3
+        start
+      fi
       sleep 0.2
     done
     if [ -z "$seen" ]; then
-      echo "no smoke result after 5 minutes" >&2
+      if [ -n "$ended" ]; then echo "the app never started, or ended without a smoke result" >&2
+      else echo "no smoke result after 5 minutes" >&2; fi
       cat "$log" >&2
       kill "$launch" 2>/dev/null || true
       exit 1
