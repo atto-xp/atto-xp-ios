@@ -31,6 +31,12 @@ define module ios_admission as
       !may_use_platform_resource(true,false,true,true) &&
       !may_use_platform_resource(true,true,false,true) &&
       permits_executable_delivery(true,false) &&
-      !permits_executable_delivery(true,true);
+      !permits_executable_delivery(true,true) &&
+      !may_mutate_view(true,true,false,true,true) &&
+      !may_mutate_view(true,true,true,false,true) &&
+      !may_mutate_view(true,true,true,true,false) &&
+      !may_use_platform_resource(false,true,true,true) &&
+      !may_use_platform_resource(true,true,true,false) &&
+      !permits_executable_delivery(false,false);
   }
 end
